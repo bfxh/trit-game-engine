@@ -1,0 +1,8 @@
+trit-model-meta 1
+vertices 6
+indices 24
+triangles 8
+skinned true
+joints 3
+clips 1
+animation_us 2000000

@@ -1,0 +1,20 @@
+# Cargo build output (the local target dir lives in ../.cargo/config.toml, but keep this for CI/other checkouts)
+target/
+
+# Release packages assembled by scripts/package.ps1
+dist/
+
+# Runtime state written by trit-window: session logs, crash marker, autosave
+logs/
+autosave.txt
+running.marker
+saves/
+
+# Performance budget output from scripts/perf-budget.ps1
+perf-report.json
+
+# Studio asset exports (runtime generated PNGs)
+assets/generated/
+
+# Local machine-specific cargo target-dir overrides
+.cargo/

@@ -1,0 +1,40 @@
+[package]
+name = "trit-window"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+lssmj-assets = { git = "https://github.com/bfxh/LSSMJ.git", rev = "7a48c4d5fefd1c28f98a0001e2280a7a2d82f188" }
+lssmj-glass = { git = "https://github.com/bfxh/LSSMJ.git", rev = "7a48c4d5fefd1c28f98a0001e2280a7a2d82f188" }
+lssmj-scene-wgpu = { git = "https://github.com/bfxh/LSSMJ.git", rev = "7a48c4d5fefd1c28f98a0001e2280a7a2d82f188" }
+lssmj-ui = { git = "https://github.com/bfxh/LSSMJ.git", rev = "7a48c4d5fefd1c28f98a0001e2280a7a2d82f188" }
+lssmj-view = { git = "https://github.com/bfxh/LSSMJ.git", rev = "7a48c4d5fefd1c28f98a0001e2280a7a2d82f188" }
+trit-media = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-kernel = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-runtime = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-world = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-editor = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-input = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-scene = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-view-adapter = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-scene-runtime = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-save = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-replay = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-audio = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-audio-device = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-video = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-assets = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-cook = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-cook-lssmj = { path = "../trit-cook-lssmj" }
+trit-link = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-netcode = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-netsvc = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-secure = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wgpu = "30.0.2"
+winit = "0.30.13"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52.0", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }

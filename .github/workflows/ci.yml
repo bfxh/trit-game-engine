@@ -1,0 +1,175 @@
+# 50-app productization CI (honest and conditional).
+#
+# Jobs
+#   static         Hosted windows-latest, no external checkouts needed. Checks the
+#                  productization layout, .gitignore entries and that every script
+#                  under scripts/ parses as PowerShell. It does NOT compile or run
+#                  the app, and says so in the job summary.
+#   windows-build  Conditional: only runs when the repository variable
+#                  LSSMJ_AVAILABLE == 'true'. Runs scripts/check.ps1 (cargo fmt,
+#                  clippy, tests, 120-frame window validation) and
+#                  scripts/perf-budget.ps1 on a self-hosted Windows runner with a
+#                  desktop session and working GPU adapter. Dependencies
+#                  (bfxh/LSSMJ and bfxh/trit-engine) are pinned as public GitHub
+#                  git dependencies in trit-window/Cargo.toml; no external local
+#                  checkouts are required.
+#                  When LSSMJ_AVAILABLE is unset/false GitHub reports windows-build as
+#                  SKIPPED (never as passed).
+#
+# Enabling: Settings -> Secrets and variables -> Actions -> Variables:
+#   LSSMJ_AVAILABLE = true          (required to run windows-build)
+#
+# Local runs:
+#   - scripts/check.ps1 / scripts/perf-budget.ps1 directly on the Windows dev machine
+#   - `act -j static` for the static job (needs Docker)
+#   - `act -j windows-build` is not usable in a Linux container (Windows-only window
+#     validation + external checkouts); trigger it with workflow_dispatch on the
+#     self-hosted runner instead.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  static:
+    name: static (layout + script syntax, no build)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - name: Static productization checks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          function Add-Summary([string]$text) {
+            if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $text -Encoding utf8 }
+          }
+          $failures = New-Object System.Collections.Generic.List[string]
+
+          # 1. Required productization files.
+          $required = @(
+            "trit-window/src/diagnostics.rs",
+            "trit-window/src/main.rs",
+            "trit-window/src/assets.rs",
+            "trit-window/src/slice.rs",
+            "trit-window/src/slice_audio.rs",
+            "trit-window/src/net.rs",
+            "trit-window/src/bin/trit-slice-server.rs",
+            "trit-window/src/bin/trit-studio.rs",
+            "trit-window/src/bin/trit-studio-viewport.rs",
+            "trit-window/src/bin/trit-media-cli.rs",
+            "trit-window/src/studio.rs",
+            "trit-window/src/studio_ui.rs",
+            "trit-window/src/editor_protocol.rs",
+            "trit-window/src/editor_host.rs",
+            "trit-window/src/animation_sequence.rs",
+            "trit-window/src/viewport_embed.rs",
+            "trit-window/src/asset_editor.rs",
+            "trit-window/src/exhibit.rs",
+            "trit-window/src/video_lib.rs",
+            "trit-window/tests/slice_assets.rs",
+            "trit-window/tests/multiplayer.rs",
+            "trit-window/tests/media_cli.rs",
+            "docs/MEDIA_AI_CONTRACT.md",
+            "docs/ANIMATION_CONTRACT.md",
+            "assets/animations/studio_sequence.motion.json",
+            "assets/net/dev-cert.pem",
+            "assets/cook.project",
+            "assets/cooked/manifest.txt",
+            "assets/scenes/crystal_slice.scene",
+            "scripts/check.ps1",
+            "scripts/package.ps1",
+            "scripts/perf-budget.ps1",
+            "scripts/lib/validation.ps1",
+            ".gitignore",
+            ".github/workflows/ci.yml",
+            "README.md"
+          )
+          foreach ($path in $required) {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { $failures.Add("missing required file: $path") }
+          }
+
+          # 2. .gitignore keeps build output and runtime state out of the repository.
+          if (Test-Path -LiteralPath ".gitignore" -PathType Leaf) {
+            $ignored = @(Get-Content -LiteralPath ".gitignore" | ForEach-Object { $_.Trim() })
+            foreach ($entry in @("dist/", "logs/", "autosave.txt", "running.marker", "saves/", "perf-report.json", "target/")) {
+              if (-not ($ignored -contains $entry)) { $failures.Add(".gitignore is missing entry: $entry") }
+            }
+          }
+
+          # 3. Every PowerShell script must parse (static analysis, nothing is executed).
+          $parsed = 0
+          foreach ($script in Get-ChildItem -Path "scripts" -Recurse -Filter "*.ps1" -File) {
+            $tokens = $null
+            $parseErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$parseErrors)
+            $parsed++
+            if ($parseErrors -and $parseErrors.Count -gt 0) {
+              foreach ($parseError in $parseErrors) { $failures.Add(("{0}: {1}" -f $script.Name, $parseError.Message)) }
+            }
+          }
+          if ($parsed -eq 0) { $failures.Add("no PowerShell scripts found under scripts/") }
+
+          # 4. The app version must be readable for packaging.
+          $manifestPath = "trit-window/Cargo.toml"
+          if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
+            $manifest = Get-Content -LiteralPath $manifestPath -Raw
+            if ($manifest -notmatch '(?m)^\s*version\s*=\s*"([^"]+)"') { $failures.Add("trit-window/Cargo.toml has no package version") }
+          }
+
+          Add-Summary ("## static checks: {0} failure(s), {1} PowerShell script(s) parsed" -f $failures.Count, $parsed)
+          Add-Summary "Scope: static only (layout, .gitignore, script syntax). Rust build, unit tests, 120-frame window validation and the perf budget run in windows-build, which is skipped unless vars.LSSMJ_AVAILABLE == 'true'."
+
+          if ($failures.Count -gt 0) {
+            $failures | ForEach-Object { Write-Host "::error::$_" }
+            throw ("static checks failed: " + ($failures -join "; "))
+          }
+          Write-Host ("PASS static: layout ok, .gitignore ok, {0} PowerShell script(s) parsed" -f $parsed)
+
+  windows-build:
+    name: windows build + validation (self-hosted GPU)
+    if: ${{ vars.LSSMJ_AVAILABLE == 'true' }}
+    runs-on: [self-hosted, windows, x64]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - name: Check Rust toolchain >= 1.89
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (& rustc --version) -join ""
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch 'rustc (\d+)\.(\d+)\.(\d+)') {
+            Write-Host "::error::rustc not found on the self-hosted runner"
+            exit 1
+          }
+          $major = [int]$Matches[1]
+          $minor = [int]$Matches[2]
+          if ($major -lt 1 -or ($major -eq 1 -and $minor -lt 89)) {
+            Write-Host ("::error::Rust 1.89+ is required, found: {0}" -f $version)
+            exit 1
+          }
+          Write-Host ("toolchain: {0}" -f $version)
+      - name: Productization check (fmt, clippy, test, 120-frame validation)
+        shell: pwsh
+        run: |
+          & ".\scripts\check.ps1"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Performance budget (120/300 frames, <= 25 ms/frame)
+        shell: pwsh
+        run: |
+          & ".\scripts\perf-budget.ps1" -MaxFrameMs 25
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -1,0 +1,213 @@
+trit-scene 1
+next_id 21
+entity 1
+parent none
+children
+component name text:"floor"
+component render.asset int:1
+component render.half_mm vec3i(22000,200,22000)
+component texture text:"11111111111111111111111111111111"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(0,-200,0)}
+end
+entity 2
+parent none
+children
+component name text:"tower-1"
+component render.asset int:2
+component render.half_mm vec3i(900,2000,900)
+component texture text:"22222222222222222222222222222222"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(-24000,2000,-16000)}
+end
+entity 3
+parent none
+children
+component name text:"tower-2"
+component render.asset int:2
+component render.half_mm vec3i(900,2450,900)
+component texture text:"22222222222222222222222222222222"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(-18000,2450,-6000)}
+end
+entity 4
+parent none
+children
+component name text:"tower-3"
+component render.asset int:2
+component render.half_mm vec3i(900,2900,900)
+component texture text:"22222222222222222222222222222222"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(18000,2900,4000)}
+end
+entity 5
+parent none
+children
+component name text:"tower-4"
+component render.asset int:2
+component render.half_mm vec3i(900,3350,900)
+component texture text:"22222222222222222222222222222222"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(24000,3350,14000)}
+end
+entity 6
+parent none
+children 10 11 12 13 14 15 16 17
+component name text:"crystal-cluster"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(0,1600,0)}
+end
+entity 7
+parent none
+children 8 9
+component name text:"rotated-sculpture"
+component transform map{"rotation_q30":list[int:0,int:410903207,int:0,int:992008094],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(3400,1000,2200)}
+end
+entity 8
+parent 7
+children
+component name text:"rotated-beam"
+component render.asset int:2
+component render.half_mm vec3i(1200,180,280)
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(0,0,0)}
+end
+entity 9
+parent 7
+children
+component name text:"rotated-post"
+component render.asset int:1
+component render.half_mm vec3i(220,1000,220)
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(900,0,0)}
+end
+entity 10
+parent 6
+children
+component collectible true
+component model text:"44444444444444444444444444444444"
+component name text:"crystal-1"
+component render.asset int:10
+component render.half_mm vec3i(180,180,180)
+component spin.rate_mdeg_s int:60
+component texture text:"33333333333333333333333333333333"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(0,0,4500)}
+end
+entity 11
+parent 6
+children
+component collectible true
+component model text:"44444444444444444444444444444444"
+component name text:"crystal-2"
+component render.asset int:11
+component render.half_mm vec3i(180,180,180)
+component spin.rate_mdeg_s int:-45
+component texture text:"33333333333333333333333333333333"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(4800,0,7500)}
+end
+entity 12
+parent 6
+children
+component collectible true
+component model text:"44444444444444444444444444444444"
+component name text:"crystal-3"
+component render.asset int:12
+component render.half_mm vec3i(180,180,180)
+component spin.rate_mdeg_s int:60
+component texture text:"33333333333333333333333333333333"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(-5200,0,9000)}
+end
+entity 13
+parent 6
+children
+component collectible true
+component model text:"44444444444444444444444444444444"
+component name text:"crystal-4"
+component render.asset int:13
+component render.half_mm vec3i(180,180,180)
+component spin.rate_mdeg_s int:-45
+component texture text:"33333333333333333333333333333333"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(9500,0,2500)}
+end
+entity 14
+parent 6
+children
+component collectible true
+component model text:"44444444444444444444444444444444"
+component name text:"crystal-5"
+component render.asset int:14
+component render.half_mm vec3i(180,180,180)
+component spin.rate_mdeg_s int:60
+component texture text:"33333333333333333333333333333333"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(-9000,0,1000)}
+end
+entity 15
+parent 6
+children
+component collectible true
+component model text:"44444444444444444444444444444444"
+component name text:"crystal-6"
+component render.asset int:15
+component render.half_mm vec3i(180,180,180)
+component spin.rate_mdeg_s int:-45
+component texture text:"33333333333333333333333333333333"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(6000,0,-4000)}
+end
+entity 16
+parent 6
+children
+component collectible true
+component model text:"44444444444444444444444444444444"
+component name text:"crystal-7"
+component render.asset int:16
+component render.half_mm vec3i(180,180,180)
+component spin.rate_mdeg_s int:60
+component texture text:"33333333333333333333333333333333"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(-6500,0,-5500)}
+end
+entity 17
+parent 6
+children
+component collectible true
+component model text:"44444444444444444444444444444444"
+component name text:"crystal-8"
+component render.asset int:17
+component render.half_mm vec3i(180,180,180)
+component spin.rate_mdeg_s int:-45
+component texture text:"33333333333333333333333333333333"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(0,0,-9000)}
+end
+entity 18
+parent none
+children
+component audio.loop text:"sentinel_hum"
+component model text:"44444444444444444444444444444444"
+component name text:"sentinel-a"
+component patrol.center_mm vec3i(0,2200,-1800)
+component patrol.period_ns int:12000000000
+component patrol.phase_mdeg int:0
+component patrol.radius_mm int:4200
+component render.asset int:10
+component render.half_mm vec3i(260,620,260)
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(0,2200,-1800)}
+end
+entity 19
+parent none
+children
+component audio.loop text:"sentinel_hum"
+component model text:"44444444444444444444444444444444"
+component name text:"sentinel-b"
+component patrol.center_mm vec3i(-6500,2500,2500)
+component patrol.period_ns int:9000000000
+component patrol.phase_mdeg int:120000
+component patrol.radius_mm int:3000
+component render.asset int:11
+component render.half_mm vec3i(260,620,260)
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(-6500,2500,2500)}
+end
+entity 20
+parent none
+children
+component audio.loop text:"sentinel_hum"
+component model text:"44444444444444444444444444444444"
+component name text:"sentinel-c"
+component patrol.center_mm vec3i(6500,2400,-2000)
+component patrol.period_ns int:15000000000
+component patrol.phase_mdeg int:240000
+component patrol.radius_mm int:3600
+component render.asset int:12
+component render.half_mm vec3i(260,620,260)
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(6500,2400,-2000)}
+end

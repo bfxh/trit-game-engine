@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["trit-window", "trit-cook-lssmj"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

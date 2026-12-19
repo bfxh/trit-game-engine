@@ -1,0 +1,18 @@
+[package]
+name = "trit-cook-lssmj"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "LSSMJ-side image and glTF importers for the engine trit-cook asset pipeline"
+
+[dependencies]
+lssmj-assets = { git = "https://github.com/bfxh/LSSMJ.git", rev = "7a48c4d5fefd1c28f98a0001e2280a7a2d82f188" }
+lssmj-scene-wgpu = { git = "https://github.com/bfxh/LSSMJ.git", rev = "7a48c4d5fefd1c28f98a0001e2280a7a2d82f188" }
+trit-assets = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-cook = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-editor = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-scene = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+
+[[bin]]
+name = "trit-cook-lssmj-importer"
+path = "src/bin/trit-cook-lssmj-importer.rs"
