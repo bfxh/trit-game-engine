@@ -40,8 +40,10 @@ pub fn host_layout(width: f32, height: f32) -> HostLayout {
     // side panels; 1280x800 keeps the reference scale (1.333).
     let s = (height / 600.0).min(width / 960.0).clamp(0.72, 2.0);
     let gap = 8.0 * s;
-    let top_h = 40.0 * s;
-    let timeline_h = (206.0 * s).min((height * 0.38).max(132.0));
+    // Compact windows keep the chrome rows at a readable minimum height
+    // instead of scaling controls below their glyph size.
+    let top_h = 40.0 * s.max(0.92);
+    let timeline_h = (206.0 * s.max(0.94)).min(height * 0.42);
     let top_bar = [gap, gap, (width - 2.0 * gap).max(1.0), top_h];
     let timeline = [
         gap,
@@ -105,23 +107,25 @@ pub(crate) fn timeline_geometry(
     let s = layout.scale;
     let [x, y, w, h] = layout.timeline;
     let pad = 10.0 * s;
-    let header_h = 68.0 * s;
+    let header_h = 68.0 * s.max(0.88);
     let header = [x + pad, y + 4.0 * s, (w - 2.0 * pad).max(40.0), header_h];
     let content_top = y + 4.0 * s + header_h + 4.0 * s;
-    let ruler_h = 17.0 * s;
-    let headers_w = (150.0 * s).min((w * 0.32).max(90.0));
+    let ruler_h = 17.0 * s.max(0.86);
+    let headers_w = (150.0 * s).min((w * 0.34).max(96.0));
     let lane_x = x + pad + headers_w;
     let lane_w = (x + w - pad - lane_x).max(40.0);
     let ruler = [lane_x, content_top, lane_w, ruler_h];
     let tracks_y = content_top + ruler_h + 1.0;
     let lanes_h = (y + h - pad - tracks_y).max(20.0);
-    let min_row = 20.0 * s;
+    let min_row = (22.0 * s).max(20.0);
     let max_tracks = ((lanes_h / min_row).floor() as usize).max(1);
     let visible_tracks = track_count.min(max_tracks);
     let track_h = if visible_tracks == 0 {
         36.0 * s
     } else {
-        (lanes_h / visible_tracks as f32).clamp(min_row, 40.0 * s)
+        // Never clamp above the available lane height: doing so pushed the
+        // last visible track past the glass panel's rounded bottom edge.
+        (lanes_h / visible_tracks as f32).min(40.0 * s).max(min_row)
     };
     let duration_s = duration_s.max(1.0e-3);
     let view_span_s = view_span_s.clamp(0.25, duration_s);
@@ -1923,13 +1927,14 @@ impl EditorHostState {
                 self.studio.hall().status.clone()
             }
         });
-        let sw = ctx.measure(&status, 9.5 * s);
         let status_clip = [
             x + w * 0.52,
             y,
             (w * 0.48 - 24.0 * s).max(20.0 * s),
             header_h,
         ];
+        let status = crate::studio_ui::ellipsize(ctx, &status, 9.5 * s, status_clip[2]);
+        let sw = ctx.measure(&status, 9.5 * s);
         ctx.draw_text_clipped(
             status_clip[0] + (status_clip[2] - sw).max(0.0),
             y + (header_h - 9.5 * s * 1.25) * 0.5 + 1.0 * s,
@@ -1986,13 +1991,14 @@ impl EditorHostState {
         } else {
             self.studio.status().to_owned()
         };
-        let sw = ctx.measure(&status, 9.5 * s);
         let status_clip = [
             x + w * 0.56,
             y,
             (w * 0.44 - 24.0 * s).max(20.0 * s),
             header_h,
         ];
+        let status = crate::studio_ui::ellipsize(ctx, &status, 9.5 * s, status_clip[2]);
+        let sw = ctx.measure(&status, 9.5 * s);
         ctx.draw_text_clipped(
             status_clip[0] + (status_clip[2] - sw).max(0.0),
             y + (header_h - 9.5 * s * 1.25) * 0.5 + 1.0 * s,
@@ -2644,21 +2650,31 @@ impl EditorHostState {
 
         // Header row 1: title, transport, timecode. Row 2: edit tools.
         let [hx, hy, hw, _hh] = geom.header;
-        let row1_h = 23.0 * s;
+        let row1_h = (23.0 * s).max(17.0);
+        ctx.ui.rounded_rect(
+            [
+                hx + 2.0 * s,
+                hy + (row1_h - 12.0 * s) * 0.5,
+                3.0 * s,
+                12.0 * s,
+            ],
+            1.5 * s,
+            ACCENT,
+        );
         ctx.draw_text(
-            hx + 2.0 * s,
-            hy + (row1_h - 12.5 * s * 1.25) * 0.5,
-            12.5 * s,
-            EDITOR_TEXT,
+            hx + 10.0 * s,
+            hy + (row1_h - 13.0 * s * 1.25) * 0.5,
+            13.0 * s,
+            [0.98, 0.99, 1.0, 1.0],
             if has_font {
                 "动画组 Animation Sequencer"
             } else {
                 "ANIMATION SEQUENCER"
             },
         );
-        let bh = 21.0 * s;
+        let bh = (21.0 * s).max(16.0);
         let by = hy + (row1_h - bh) * 0.5;
-        let mut bx = hx + 176.0 * s;
+        let mut bx = hx + 194.0 * s;
         if ctx.button(0x900, [bx, by, 30.0 * s, bh], "|<", false, 10.0 * s) {
             self.sequence.stop();
         }
@@ -2716,23 +2732,30 @@ impl EditorHostState {
             duration % 60.0
         );
         let tw = ctx.measure(&timecode, 10.5 * s);
+        let tc_rect = [
+            hx + hw - tw - 16.0 * s,
+            hy + (row1_h - 17.0 * s) * 0.5,
+            tw + 14.0 * s,
+            17.0 * s,
+        ];
+        ctx.paint_inset(tc_rect, 8.5 * s);
         ctx.draw_text(
-            hx + hw - tw - 2.0 * s,
-            hy + (row1_h - 10.5 * s * 1.25) * 0.5,
+            tc_rect[0] + 7.0 * s,
+            tc_rect[1] + (tc_rect[3] - 10.5 * s * 1.25) * 0.5,
             10.5 * s,
-            EDITOR_ACCENT,
+            [0.72, 0.92, 1.0, 1.0],
             &timecode,
         );
 
         // Header row 2: edit tools (NLE style).
-        let r2y = hy + 25.0 * s;
-        let r2h = 19.0 * s;
+        let r2y = hy + row1_h + 2.0;
+        let r2h = (19.0 * s).max(16.0);
         let gap = 3.0 * s;
         let mut tool_x = hx + 2.0 * s;
         macro_rules! tool {
             ($id:expr, $w:expr, $label:expr) => {{
                 let w = $w;
-                let clicked = ctx.button($id, [tool_x, r2y, w, r2h], $label, false, 9.0 * s);
+                let clicked = ctx.button($id, [tool_x, r2y, w, r2h], $label, false, 9.4 * s);
                 tool_x += w + gap;
                 clicked
             }};
@@ -2837,7 +2860,7 @@ impl EditorHostState {
             [tool_x, r2y, curve_w, r2h],
             if has_font { "曲线" } else { "CURVE" },
             self.curve_mode,
-            9.0 * s,
+            9.4 * s,
         ) {
             self.toggle_curve_mode();
         }
@@ -2876,7 +2899,7 @@ impl EditorHostState {
         for (tool, id, label_zh, label_en, hint) in tool_specs {
             let active = self.edit_tool == tool;
             let label = if has_font { label_zh } else { label_en };
-            if ctx.button(id, [tool_x, r2y, tool_w, r2h], label, active, 9.0 * s) {
+            if ctx.button(id, [tool_x, r2y, tool_w, r2h], label, active, 9.4 * s) {
                 self.edit_tool = if active { EditTool::Normal } else { tool };
                 self.timeline_drag = None;
                 self.status_extra = if active {
@@ -2898,13 +2921,13 @@ impl EditorHostState {
             } else {
                 format!("MIX {}", curve.label(false))
             };
-            let width = (ctx.measure(&label, 9.0 * s) + 14.0 * s).max(52.0 * s);
+            let width = (ctx.measure(&label, 9.4 * s) + 14.0 * s).max(52.0 * s);
             if ctx.button(
                 0x931,
                 [tool_x, r2y, width, r2h],
                 &label,
                 !curve.is_linear(),
-                9.0 * s,
+                9.4 * s,
             ) {
                 self.push_sequence_snapshot();
                 if let Some(next) = self.sequence.cycle_clip_fade_curve(owner) {
@@ -2938,9 +2961,9 @@ impl EditorHostState {
         }
 
         // Header row 3: snap toggles, keyframe selection badge, cursor marker.
-        let r3y = hy + 46.0 * s;
-        let r3h = 18.0 * s;
-        let chip_h = 16.0 * s;
+        let r3y = r2y + r2h + 2.0;
+        let r3h = (18.0 * s).max(15.0);
+        let chip_h = (16.0 * s).max(13.0);
         let chip_y = r3y + (r3h - chip_h) * 0.5;
         let mut chip_x = hx + 2.0 * s;
         if ctx.button(
@@ -2958,7 +2981,7 @@ impl EditorHostState {
                 "SNAP OFF"
             },
             self.snap_enabled,
-            8.6 * s,
+            9.1 * s,
         ) {
             self.snap_enabled = !self.snap_enabled;
             self.status_extra = if self.snap_enabled {
@@ -2973,7 +2996,7 @@ impl EditorHostState {
             ($id:expr, $w:expr, $label:expr, $flag:ident, $name:expr) => {{
                 let w = $w;
                 let selected = self.snap_enabled && self.$flag;
-                if ctx.button($id, [chip_x, chip_y, w, chip_h], $label, selected, 8.6 * s) {
+                if ctx.button($id, [chip_x, chip_y, w, chip_h], $label, selected, 9.1 * s) {
                     self.$flag = !self.$flag;
                     if self.$flag {
                         self.snap_enabled = true;
@@ -3042,7 +3065,7 @@ impl EditorHostState {
             [chip_x, chip_y, audio_w, chip_h],
             if has_font { "+音频" } else { "+AUDIO" },
             false,
-            8.6 * s,
+            9.1 * s,
         ) {
             let audio_count: usize = self
                 .sequence
@@ -3076,7 +3099,7 @@ impl EditorHostState {
             [chip_x, chip_y, video_w, chip_h],
             if has_font { "+视频" } else { "+VIDEO" },
             false,
-            8.6 * s,
+            9.1 * s,
         ) {
             if self.studio.video_library().is_empty()
                 && let Err(error) = self.studio.ensure_demo_video()
@@ -3099,13 +3122,13 @@ impl EditorHostState {
         chip_x += video_w + gap;
         if let Some(marker) = self.cursor_marker_s {
             let label = format!("清除游标 {:.2}s", marker);
-            let width = (ctx.measure(&label, 8.6 * s) + 12.0 * s).max(64.0 * s);
+            let width = (ctx.measure(&label, 9.1 * s) + 14.0 * s).max(66.0 * s);
             if ctx.button(
                 0x925,
                 [chip_x, chip_y, width, chip_h],
                 &label,
                 false,
-                8.6 * s,
+                9.1 * s,
             ) {
                 self.cursor_marker_s = None;
                 self.status_extra = "已清除游标标记".to_owned();
@@ -3146,8 +3169,12 @@ impl EditorHostState {
 
         // Ruler ticks (following the zoomed/panned view window).
         let [rx, ry, rw, rh] = geom.ruler;
-        ctx.ui
-            .rect([hx, geom.tracks_y - 1.0, hw, 1.0], [1.0, 1.0, 1.0, 0.10]);
+        ctx.ui.rounded_rect_gradient(
+            [hx, geom.tracks_y - 1.0, hw, 1.0],
+            0.5,
+            [1.0, 1.0, 1.0, 0.18],
+            [1.0, 1.0, 1.0, 0.03],
+        );
         let view_start = geom.view_start_s;
         let view_span = geom.view_span_s.max(1.0e-3);
         let view_end = view_start + view_span;
@@ -3219,11 +3246,11 @@ impl EditorHostState {
 
             // Track rows and clips.
             let track_colors: [([f32; 4], [f32; 4]); 5] = [
-                ([0.16, 0.46, 0.86, 0.50], [0.48, 0.74, 1.0, 0.95]),
-                ([0.86, 0.52, 0.14, 0.46], [1.0, 0.76, 0.38, 0.95]),
-                ([0.52, 0.34, 0.86, 0.46], [0.78, 0.62, 1.0, 0.95]),
-                ([0.12, 0.60, 0.52, 0.48], [0.46, 0.94, 0.80, 0.95]),
-                ([0.78, 0.24, 0.52, 0.48], [1.0, 0.62, 0.82, 0.95]),
+                ([0.022, 0.20, 0.80, 0.66], [0.16, 0.46, 1.0, 0.95]),
+                ([0.62, 0.22, 0.02, 0.62], [1.0, 0.60, 0.14, 0.95]),
+                ([0.24, 0.10, 0.78, 0.62], [0.62, 0.40, 1.0, 0.95]),
+                ([0.015, 0.40, 0.28, 0.66], [0.12, 0.82, 0.60, 0.95]),
+                ([0.52, 0.05, 0.26, 0.66], [1.0, 0.26, 0.58, 0.95]),
             ];
             let kind_index = |kind: TrackKind| match kind {
                 TrackKind::Skeleton => 0,
@@ -3236,33 +3263,55 @@ impl EditorHostState {
             for (row, track) in self.sequence.tracks.iter().take(visible).enumerate() {
                 let row_y = geom.tracks_y + row as f32 * geom.track_h;
                 let row_h = geom.track_h - 2.0 * s;
-                ctx.ui.rect(
-                    [hx, row_y, hw, row_h],
-                    if row % 2 == 0 {
-                        [1.0, 1.0, 1.0, 0.035]
-                    } else {
-                        [0.0, 0.0, 0.0, 0.12]
-                    },
-                );
+                let row_radius = 9.0 * s;
+                if row % 2 == 0 {
+                    ctx.ui.rounded_rect_gradient(
+                        [
+                            hx + 1.0 * s,
+                            row_y + 1.0 * s,
+                            (hw - 2.0 * s).max(1.0),
+                            (row_h - 2.0 * s).max(1.0),
+                        ],
+                        row_radius,
+                        [1.0, 1.0, 1.0, 0.055],
+                        [1.0, 1.0, 1.0, 0.012],
+                    );
+                } else {
+                    ctx.ui.rounded_rect(
+                        [
+                            hx + 1.0 * s,
+                            row_y + 1.0 * s,
+                            (hw - 2.0 * s).max(1.0),
+                            (row_h - 2.0 * s).max(1.0),
+                        ],
+                        row_radius,
+                        [0.0, 0.0, 0.0, 0.22],
+                    );
+                }
                 let (fill, stroke) = track_colors[kind_index(track.kind)];
                 // Track header.
                 let header_rect = [hx, row_y, geom.track_headers[2], row_h];
-                ctx.ui.rect(
+                ctx.ui.rounded_rect_gradient(
                     [
-                        header_rect[0],
-                        header_rect[1] + 2.0 * s,
-                        3.0 * s,
-                        header_rect[3] - 4.0 * s,
+                        header_rect[0] + 4.0 * s,
+                        header_rect[1] + 4.0 * s,
+                        3.4 * s,
+                        (header_rect[3] - 8.0 * s).max(2.0),
                     ],
+                    1.7 * s,
                     stroke,
+                    [stroke[0] * 0.7, stroke[1] * 0.7, stroke[2] * 0.8, stroke[3]],
                 );
                 ctx.ui.push_clip(header_rect);
+                let header_text_w = (header_rect[2] - 16.0 * s).max(20.0);
+                let header_name =
+                    crate::studio_ui::ellipsize(ctx, &track.name, 11.0 * s, header_text_w);
                 ctx.draw_text(
-                    header_rect[0] + 9.0 * s,
-                    row_y + 4.0 * s,
-                    10.0 * s,
-                    EDITOR_TEXT,
-                    &track.name,
+                    header_rect[0] + 13.0 * s,
+                    row_y + 3.5 * s,
+                    (11.0 * s).max(9.5),
+                    [0.98, 0.99, 1.0, 1.0],
+                    &header_name,
                 );
                 if geom.track_h >= 28.0 * s {
                     let sub = match track.kind {
@@ -3272,18 +3321,27 @@ impl EditorHostState {
                         TrackKind::Audio => format!("音频波形 · {} clips", track.clips.len()),
                         TrackKind::Video => format!("视频 · {} clips", track.clips.len()),
                     };
+                    let sub_text =
+                        crate::studio_ui::ellipsize(ctx, &sub, (9.2 * s).max(9.0), header_text_w);
                     ctx.draw_text(
-                        header_rect[0] + 9.0 * s,
-                        row_y + 17.0 * s,
-                        8.8 * s,
-                        EDITOR_DIM,
-                        &sub,
+                        header_rect[0] + 13.0 * s,
+                        row_y + 18.0 * s + if geom.track_h < 40.0 { 0.0 } else { 1.0 * s },
+                        (9.2 * s).max(9.0),
+                        [0.76, 0.83, 0.95, 1.0],
+                        &sub_text,
                     );
                 }
                 ctx.ui.pop_clip();
-                ctx.ui.rect(
-                    [geom.lane_x, row_y, geom.lane_w, row_h],
-                    [0.0, 0.0, 0.0, 0.10],
+                ctx.ui.rounded_rect_gradient(
+                    [
+                        geom.lane_x,
+                        row_y + 2.0 * s,
+                        geom.lane_w,
+                        (row_h - 4.0 * s).max(2.0),
+                    ],
+                    row_radius * 0.8,
+                    [0.0, 0.0, 0.0, 0.34],
+                    [0.0, 0.0, 0.0, 0.18],
                 );
                 // Clips (clipped to the visible lane window).
                 ctx.ui.push_clip(geom.lanes);
@@ -3299,46 +3357,99 @@ impl EditorHostState {
                         .iter()
                         .filter_map(|&(clip_id, index)| (clip_id == clip.id).then_some(index))
                         .collect();
-                    ctx.ui.rect(rect, fill);
-                    let outline = if selected {
-                        [1.0, 1.0, 1.0, 0.95]
-                    } else {
-                        stroke
-                    };
-                    ctx.ui.outline(rect, outline);
+                    let clip_radius = 8.0 * s;
+                    let top = [
+                        (fill[0] * 1.10 + 0.012).min(1.0),
+                        (fill[1] * 1.10 + 0.012).min(1.0),
+                        (fill[2] * 1.10 + 0.012).min(1.0),
+                        (fill[3] + 0.06).min(1.0),
+                    ];
+                    let bottom = [
+                        fill[0] * 0.62,
+                        fill[1] * 0.62,
+                        fill[2] * 0.72,
+                        (fill[3] + 0.04).min(1.0),
+                    ];
                     if selected {
-                        ctx.ui.outline(
-                            [
-                                rect[0] + 2.0,
-                                rect[1] + 2.0,
-                                (rect[2] - 4.0).max(1.0),
-                                (rect[3] - 4.0).max(1.0),
-                            ],
-                            [ACCENT[0], ACCENT[1], ACCENT[2], 0.55],
+                        ctx.ui.rounded_shadow(
+                            rect,
+                            clip_radius,
+                            6.0 * s,
+                            1.5,
+                            [0.24, 0.60, 1.0, 0.38],
+                        );
+                    }
+                    ctx.ui.rounded_rect_gradient(rect, clip_radius, top, bottom);
+                    // Glassy top edge inside the clip.
+                    ctx.ui.push_clip(rect);
+                    ctx.ui.rounded_rect_gradient(
+                        [
+                            rect[0] + clip_radius * 0.6,
+                            rect[1] + 1.2,
+                            (rect[2] - clip_radius * 1.2).max(1.0),
+                            (rect[3] * 0.40).max(1.0),
+                        ],
+                        clip_radius * 0.45,
+                        [1.0, 1.0, 1.0, 0.20],
+                        [1.0, 1.0, 1.0, 0.0],
+                    );
+                    ctx.ui.pop_clip();
+                    if selected {
+                        ctx.ui
+                            .rounded_outline(rect, clip_radius, 1.7, [1.0, 1.0, 1.0, 0.95]);
+                    } else {
+                        ctx.ui.rounded_outline_gradient(
+                            rect,
+                            clip_radius,
+                            1.0,
+                            [stroke[0], stroke[1], stroke[2], 0.92],
+                            [stroke[0] * 0.6, stroke[1] * 0.6, stroke[2] * 0.7, 0.55],
                         );
                     }
                     // Right trim handle (cyan in ripple mode to hint the tool).
                     let ripple_handle = selected && self.edit_tool == EditTool::Ripple;
-                    ctx.ui.rect(
+                    ctx.ui.rounded_rect(
                         [
-                            rect[0] + rect[2] - 4.0 * s,
-                            rect[1] + 2.0 * s,
+                            rect[0] + rect[2] - 5.0 * s,
+                            rect[1] + 4.0 * s,
                             if ripple_handle { 4.0 * s } else { 3.0 * s },
-                            rect[3] - 4.0 * s,
+                            (rect[3] - 8.0 * s).max(2.0),
                         ],
+                        if ripple_handle { 2.0 * s } else { 1.5 * s },
                         if ripple_handle {
                             [0.42, 0.86, 1.0, 0.98]
                         } else {
-                            [1.0, 1.0, 1.0, if selected { 0.75 } else { 0.28 }]
+                            [1.0, 1.0, 1.0, if selected { 0.82 } else { 0.34 }]
                         },
                     );
                     ctx.ui.push_clip(rect);
-                    ctx.draw_text_clipped(
-                        rect[0] + 7.0 * s,
-                        rect[1] + 4.0 * s,
-                        10.0 * s,
-                        EDITOR_TEXT,
+                    // Subtle darkening behind the clip title keeps white
+                    // labels legible on every track colour.
+                    ctx.ui.push_clip(rect);
+                    ctx.ui.rounded_rect_gradient(
+                        [
+                            rect[0] + 2.0 * s,
+                            rect[1] + 1.0 * s,
+                            (rect[2] - 4.0 * s).max(1.0),
+                            15.0 * s,
+                        ],
+                        6.0 * s,
+                        [0.0, 0.0, 0.0, 0.24],
+                        [0.0, 0.0, 0.0, 0.0],
+                    );
+                    ctx.ui.pop_clip();
+                    let clip_title = crate::studio_ui::ellipsize(
+                        ctx,
                         &clip.name,
+                        (10.5 * s).max(9.5),
+                        (rect[2] - 16.0 * s).max(8.0),
+                    );
+                    ctx.draw_text_clipped(
+                        rect[0] + 8.0 * s,
+                        rect[1] + 3.5 * s,
+                        (10.5 * s).max(9.5),
+                        [1.0, 1.0, 1.0, 1.0],
+                        &clip_title,
                         rect,
                     );
                     match &clip.kind {
@@ -3354,9 +3465,13 @@ impl EditorHostState {
                             } else {
                                 0.0
                             };
-                            let bar_y = rect[1] + rect[3] * 0.58;
-                            let bar_span = (rect[3] * 0.24).max(4.0 * s);
+                            let bar_y = rect[1] + rect[3] * 0.62;
+                            let bar_span = (rect[3] * 0.20).max(4.0 * s);
                             let count = ((rect[2] / (7.0 * s)).floor() as usize).clamp(2, 80);
+                            // Very short clips (4+ tracks in compact panels) skip
+                            // the decoration so the title stays clean.
+                            let show_bars = rect[3] >= 32.0;
+                            let count = if show_bars { count } else { 0 };
                             for step in 0..count {
                                 let u = (step as f32 + 0.5) / count as f32;
                                 let wave = ((u * 22.0 + phase).sin() * 0.5 + 0.5).clamp(0.08, 1.0);
@@ -3365,13 +3480,13 @@ impl EditorHostState {
                                     [
                                         rect[0] + 4.0 * s + u * (rect[2] - 8.0 * s),
                                         bar_y - hgt * 0.5,
-                                        1.5 * s,
+                                        1.8 * s,
                                         hgt,
                                     ],
-                                    [1.0, 1.0, 1.0, 0.42],
+                                    [1.0, 1.0, 1.0, 0.48],
                                 );
                             }
-                            if *source_in_s > 0.01 && rect[2] > 74.0 * s && rect[3] > 24.0 * s {
+                            if *source_in_s > 0.01 && rect[2] > 74.0 * s && rect[3] > 34.0 {
                                 let badge = format!("源 +{:.2}s", source_in_s);
                                 ctx.draw_text_clipped(
                                     rect[0] + 7.0 * s,
@@ -3386,7 +3501,7 @@ impl EditorHostState {
                         ClipKind::Transform { keys, .. } => {
                             // Mini height curve from keyframe scale/y values.
                             let keys_len = keys.len();
-                            if keys_len >= 2 {
+                            if keys_len >= 2 && rect[3] >= 32.0 {
                                 let base_y = rect[1] + rect[3] - 5.0 * s;
                                 let steps = ((rect[2] / (5.0 * s)) as usize).clamp(4, 96);
                                 for step in 0..steps {
@@ -3412,9 +3527,13 @@ impl EditorHostState {
                             source_in_s,
                         } => {
                             let peaks = crate::slice_audio::waveform_peaks(clip_name);
-                            let bar_y = rect[1] + rect[3] * 0.56;
-                            let bar_span = (rect[3] * 0.30).max(4.0 * s);
-                            let count = ((rect[2] / (3.0 * s)).floor() as usize).clamp(6, 160);
+                            let bar_y = rect[1] + rect[3] * 0.60;
+                            let bar_span = (rect[3] * 0.26).max(4.0 * s);
+                            let count = if rect[3] >= 32.0 {
+                                ((rect[2] / (3.0 * s)).floor() as usize).clamp(6, 160)
+                            } else {
+                                0
+                            };
                             let source_duration = (*source_duration_s).max(0.2);
                             for step in 0..count {
                                 let u = (step as f32 + 0.5) / count as f32;
@@ -3434,13 +3553,13 @@ impl EditorHostState {
                                     [
                                         rect[0] + 4.0 * s + u * (rect[2] - 8.0 * s),
                                         bar_y - hgt * 0.5,
-                                        1.6 * s,
+                                        1.9 * s,
                                         hgt,
                                     ],
-                                    [0.62, 0.98, 0.86, 0.70],
+                                    [0.72, 1.0, 0.90, 0.82],
                                 );
                             }
-                            if *source_in_s > 0.01 && rect[2] > 74.0 * s && rect[3] > 24.0 * s {
+                            if *source_in_s > 0.01 && rect[2] > 74.0 * s && rect[3] > 34.0 {
                                 let badge = format!("源 +{:.2}s", source_in_s);
                                 ctx.draw_text_clipped(
                                     rect[0] + 7.0 * s,
@@ -3466,7 +3585,7 @@ impl EditorHostState {
                                 (rect[2] - 6.0 * s).max(1.0),
                                 (rect[3] - name_h - 3.0 * s).max(2.0),
                             ];
-                            ctx.ui.rect(strip, [0.0, 0.0, 0.0, 0.35]);
+                            ctx.ui.rounded_rect(strip, 3.0 * s, [0.0, 0.0, 0.0, 0.38]);
                             if let Some(asset) = self.studio.video_library().find(clip_name) {
                                 let count =
                                     ((strip[2] / (34.0 * s).max(8.0)).floor() as usize).clamp(1, 8);
@@ -3513,7 +3632,7 @@ impl EditorHostState {
                                     hatch += 7.0 * s;
                                 }
                             }
-                            if *source_in_s > 0.01 && rect[2] > 74.0 * s && rect[3] > 24.0 * s {
+                            if *source_in_s > 0.01 && rect[2] > 74.0 * s && rect[3] > 34.0 {
                                 let badge = format!("源 +{:.2}s", source_in_s);
                                 ctx.draw_text_clipped(
                                     rect[0] + 7.0 * s,
@@ -3545,24 +3664,14 @@ impl EditorHostState {
                     }
                     let rect = [x0, row_y + 2.0 * s, x1 - x0, row_h - 4.0 * s];
                     ctx.ui.push_clip(geom.lanes);
-                    ctx.ui.rect(rect, [1.0, 0.82, 0.42, 0.16]);
-                    ctx.ui.rect(
-                        [rect[0], rect[1], rect[2], 1.5 * s],
-                        [1.0, 0.82, 0.42, 0.55],
+                    ctx.ui.rounded_rect_gradient(
+                        rect,
+                        7.0 * s,
+                        [1.0, 0.86, 0.50, 0.24],
+                        [1.0, 0.72, 0.30, 0.14],
                     );
-                    ctx.ui.rect(
-                        [rect[0], rect[1] + rect[3] - 1.5 * s, rect[2], 1.5 * s],
-                        [1.0, 0.82, 0.42, 0.55],
-                    );
-                    let mut hatch = rect[0];
-                    while hatch < rect[0] + rect[2] {
-                        ctx.ui.rect(
-                            [hatch, rect[1] + rect[3] - 2.0 * s, 2.0 * s, 2.0 * s],
-                            [1.0, 0.82, 0.42, 0.35],
-                        );
-                        hatch += 8.0 * s;
-                    }
-                    ctx.ui.outline(rect, [1.0, 0.82, 0.42, 0.78]);
+                    ctx.ui
+                        .rounded_outline(rect, 7.0 * s, 1.2, [1.0, 0.84, 0.46, 0.85]);
                     ctx.ui.pop_clip();
                 }
                 if self.edit_tool == EditTool::Roll {
@@ -3576,23 +3685,23 @@ impl EditorHostState {
                             continue;
                         }
                         ctx.ui.push_clip(geom.lanes);
-                        ctx.ui.rect(
+                        ctx.ui.rounded_rect(
                             [
-                                cx - 1.5 * s,
+                                cx - 1.6 * s,
                                 row_y + 4.0 * s,
-                                3.0 * s,
+                                3.2 * s,
                                 (row_h - 8.0 * s).max(4.0),
                             ],
+                            1.6 * s,
                             [0.42, 0.86, 1.0, 0.95],
                         );
-                        ctx.ui.rect(
-                            [
-                                cx - 4.0 * s,
-                                row_y + row_h * 0.5 - 4.0 * s,
-                                8.0 * s,
-                                8.0 * s,
-                            ],
-                            [1.0, 1.0, 1.0, 0.95],
+                        ctx.ui
+                            .circle([cx, row_y + row_h * 0.5], 5.0 * s, [0.42, 0.86, 1.0, 0.30]);
+                        ctx.ui.circle_gradient(
+                            [cx, row_y + row_h * 0.5],
+                            3.4 * s,
+                            [1.0, 1.0, 1.0, 1.0],
+                            [0.80, 0.90, 1.0, 1.0],
                         );
                         ctx.ui.pop_clip();
                     }
@@ -3623,18 +3732,42 @@ impl EditorHostState {
             let px = geom.lane_x
                 + ((self.sequence.playhead_s - geom.view_start_s) / view_span).clamp(0.0, 1.0)
                     * geom.lane_w;
-            ctx.ui.rect(
-                [
-                    px - 1.0 * s,
-                    geom.ruler[1],
-                    2.0 * s,
-                    geom.lanes[1] + geom.lanes[3] - geom.ruler[1],
-                ],
-                [1.0, 0.86, 0.40, 0.95],
+            let ph_top = geom.ruler[1];
+            let ph_h = geom.lanes[1] + geom.lanes[3] - ph_top;
+            ctx.ui.rounded_rect(
+                [px - 4.0 * s, ph_top, 8.0 * s, ph_h],
+                4.0 * s,
+                [1.0, 0.84, 0.36, 0.16],
             );
-            ctx.ui.rect(
-                [px - 5.0 * s, geom.ruler[1], 10.0 * s, 8.0 * s],
-                [1.0, 0.86, 0.40, 1.0],
+            ctx.ui.rounded_rect_gradient(
+                [
+                    px - 1.2 * s,
+                    ph_top + 4.0 * s,
+                    2.4 * s,
+                    (ph_h - 4.0 * s).max(2.0),
+                ],
+                1.2 * s,
+                [1.0, 0.92, 0.58, 1.0],
+                [1.0, 0.76, 0.28, 0.96],
+            );
+            ctx.ui.rounded_shadow(
+                [px - 6.0 * s, ph_top - 0.5 * s, 12.0 * s, 9.0 * s],
+                4.5 * s,
+                4.0 * s,
+                1.5,
+                [0.0, 0.0, 0.0, 0.38],
+            );
+            ctx.ui.rounded_rect_gradient(
+                [px - 6.0 * s, ph_top - 0.5 * s, 12.0 * s, 9.0 * s],
+                4.5 * s,
+                [1.0, 0.94, 0.66, 1.0],
+                [1.0, 0.72, 0.24, 1.0],
+            );
+            ctx.ui.rounded_outline(
+                [px - 6.0 * s, ph_top - 0.5 * s, 12.0 * s, 9.0 * s],
+                4.5 * s,
+                1.0,
+                [1.0, 1.0, 1.0, 0.65],
             );
         }
 
@@ -3654,8 +3787,9 @@ impl EditorHostState {
                 .min(geom.lanes[1] + geom.lanes[3]);
             if right - left > 1.0 && bottom - top > 1.0 {
                 let rect = [left, top, right - left, bottom - top];
-                ctx.ui.rect(rect, [0.36, 0.62, 1.0, 0.14]);
-                ctx.ui.outline(rect, [0.56, 0.80, 1.0, 0.95]);
+                ctx.ui.rounded_rect(rect, 6.0 * s, [0.36, 0.62, 1.0, 0.16]);
+                ctx.ui
+                    .rounded_outline(rect, 6.0 * s, 1.2, [0.62, 0.86, 1.0, 0.95]);
             }
         }
     }
@@ -3805,7 +3939,6 @@ impl EditorHostState {
 
         // Left info column (track header area).
         let [hx, hy, _hw, _hh] = geom.track_headers;
-        ctx.ui.rect(geom.track_headers, [0.0, 0.0, 0.0, 0.10]);
         ctx.draw_text_clipped(
             hx + 8.0 * s,
             hy + 6.0 * s,
@@ -3848,8 +3981,7 @@ impl EditorHostState {
         );
 
         let [gx, gy, gw, gh] = graph;
-        ctx.ui.rect(graph, [0.0, 0.0, 0.0, 0.28]);
-        ctx.ui.outline(graph, [1.0, 1.0, 1.0, 0.16]);
+        ctx.paint_inset(graph, 12.0 * s);
         let range = curve_value_range(&clip, channel);
         let clip_x0 = time_to_x(geom, clip.start_s).max(gx);
         let clip_x1 = time_to_x(geom, clip.end_s()).min(gx + gw);
@@ -4006,21 +4138,32 @@ impl EditorHostState {
                     [0.50, 0.82, 1.0, if is_out { 0.88 } else { 0.72 }]
                 };
                 draw_line_segment(ctx, [px0, py0], [hx, hy], 1.2 * s, line_color);
-                let knob = if derived { 2.6 * s } else { 3.2 * s };
-                ctx.ui.rect(
-                    [hx - knob, hy - knob, knob * 2.0, knob * 2.0],
+                let knob = if derived { 3.6 * s } else { 4.4 * s };
+                ctx.ui.circle(
+                    [hx, hy],
+                    knob + 1.4 * s,
                     if derived {
-                        [0.28, 0.20, 0.06, 1.0]
+                        [1.0, 0.70, 0.20, 0.24]
                     } else {
-                        [0.08, 0.24, 0.38, 1.0]
+                        [0.20, 0.54, 1.0, 0.26]
                     },
                 );
-                ctx.ui.outline(
-                    [hx - knob, hy - knob, knob * 2.0, knob * 2.0],
+                ctx.ui.circle(
+                    [hx, hy],
+                    knob,
                     if derived {
-                        [1.0, 0.84, 0.44, 1.0]
+                        [0.44, 0.28, 0.06, 1.0]
                     } else {
-                        [0.55, 0.88, 1.0, 1.0]
+                        [0.04, 0.16, 0.36, 1.0]
+                    },
+                );
+                ctx.ui.circle(
+                    [hx, hy],
+                    knob * 0.52,
+                    if derived {
+                        [1.0, 0.86, 0.46, 1.0]
+                    } else {
+                        [0.62, 0.90, 1.0, 1.0]
                     },
                 );
                 ctx.ui.pop_clip();
@@ -4038,27 +4181,26 @@ impl EditorHostState {
                 continue;
             }
             let selected = selected_in_clip.contains(&index);
-            let half = if selected { 5.2 * s } else { 3.5 * s };
+            let radius = if selected { 6.4 * s } else { 4.6 * s };
             let color = if selected {
-                [1.0, 0.82, 0.28, 1.0]
+                [1.0, 0.86, 0.36, 1.0]
             } else {
-                [1.0, 1.0, 1.0, 0.95]
+                [1.0, 1.0, 1.0, 0.96]
             };
             if selected {
-                ctx.ui.outline(
-                    [
-                        x - half - 1.0 * s,
-                        y - half - 1.0 * s,
-                        (half + 1.0 * s) * 2.0,
-                        (half + 1.0 * s) * 2.0,
-                    ],
-                    [1.0, 0.82, 0.28, 0.95],
-                );
+                ctx.ui
+                    .circle([x, y], radius + 4.0 * s, [1.0, 0.82, 0.28, 0.20]);
             }
-            ctx.ui
-                .rect([x - half, y - 1.5 * s, half * 2.0, 3.0 * s], color);
-            ctx.ui
-                .rect([x - 1.5 * s, y - half, 3.0 * s, half * 2.0], color);
+            diamond(
+                ctx,
+                [x, y + 0.8 * s],
+                radius + 1.2 * s,
+                [0.0, 0.0, 0.0, 0.34],
+            );
+            diamond(ctx, [x, y], radius, color);
+            if selected {
+                ctx.ui.circle([x, y], radius * 0.36, [1.0, 1.0, 1.0, 0.96]);
+            }
         }
         ctx.ui.pop_clip();
     }
@@ -4113,9 +4255,10 @@ impl EditorHostState {
                 } else {
                     mx + 4.0 * s
                 };
-                let badge = [lx, geom.ruler[1] + 1.0 * s, lw + 6.0 * s, 13.0 * s];
-                ctx.ui.rect(badge, [0.008, 0.020, 0.028, 1.0]);
-                ctx.ui.outline(badge, [0.25, 0.86, 0.98, 0.95]);
+                let badge = [lx, geom.ruler[1] + 1.0 * s, lw + 8.0 * s, 14.0 * s];
+                ctx.paint_inset(badge, 7.0 * s);
+                ctx.ui
+                    .rounded_outline(badge, 7.0 * s, 1.0, [0.25, 0.86, 0.98, 0.80]);
                 ctx.draw_text(
                     lx + 3.0 * s,
                     geom.ruler[1] + 2.0 * s,
@@ -4143,9 +4286,15 @@ impl EditorHostState {
                     sx + 4.0 * s
                 };
                 let ly = geom.tracks_y + 2.0 * s;
-                let pill = [lx, ly, lw + 10.0 * s, 15.0 * s];
-                ctx.ui.rect(pill, [0.010, 0.026, 0.018, 1.0]);
-                ctx.ui.outline(pill, [0.55, 1.0, 0.72, 0.98]);
+                let pill = [lx, ly, lw + 12.0 * s, 16.0 * s];
+                ctx.ui.rounded_rect_gradient(
+                    pill,
+                    8.0 * s,
+                    [0.05, 0.22, 0.16, 0.92],
+                    [0.02, 0.12, 0.09, 0.92],
+                );
+                ctx.ui
+                    .rounded_outline(pill, 8.0 * s, 1.0, [0.55, 1.0, 0.72, 0.85]);
                 ctx.draw_text(
                     lx + 5.0 * s,
                     ly + 2.0 * s,
@@ -4257,49 +4406,71 @@ impl EditorHostState {
         };
         let entries = self.timeline_menu_entries(&target);
         let (rect, rects) = timeline_menu_layout(layout, target.anchor, &entries);
-        ctx.ui.rect(
-            [rect[0] + 2.0 * s, rect[1] + 3.0 * s, rect[2], rect[3]],
-            [0.0, 0.0, 0.0, 0.35],
+        let menu_radius = 13.0 * s;
+        ctx.ui
+            .rounded_shadow(rect, menu_radius, 12.0 * s, 4.0 * s, [0.0, 0.0, 0.0, 0.55]);
+        ctx.ui.rounded_rect_gradient(
+            rect,
+            menu_radius,
+            [0.060, 0.085, 0.155, 0.98],
+            [0.030, 0.040, 0.085, 0.98],
         );
-        ctx.ui.rect(rect, [0.012, 0.016, 0.024, 1.0]);
-        ctx.ui.outline(rect, [1.0, 1.0, 1.0, 0.28]);
+        ctx.ui.rounded_outline_gradient(
+            rect,
+            menu_radius,
+            1.2,
+            [1.0, 1.0, 1.0, 0.52],
+            [0.62, 0.78, 1.0, 0.22],
+        );
+        let item_radius = 8.0 * s;
         for (entry, item_rect) in entries.iter().zip(rects.iter()) {
             if entry.action.is_none() {
-                ctx.ui.rect(
+                ctx.ui.rounded_rect_gradient(
                     [
-                        item_rect[0],
+                        item_rect[0] + 6.0 * s,
                         item_rect[1] + item_rect[3] * 0.5,
-                        item_rect[2],
+                        (item_rect[2] - 12.0 * s).max(1.0),
                         1.0,
                     ],
-                    [1.0, 1.0, 1.0, 0.12],
+                    0.5,
+                    [1.0, 1.0, 1.0, 0.16],
+                    [1.0, 1.0, 1.0, 0.04],
                 );
                 continue;
             }
             let hovered = entry.enabled && rect_contains(*item_rect, ctx.pointer);
             if hovered {
-                ctx.ui.rect(*item_rect, [1.0, 1.0, 1.0, 0.10]);
-                ctx.ui.rect(
-                    [
-                        item_rect[0],
-                        item_rect[1] + 2.0 * s,
-                        2.0 * s,
-                        (item_rect[3] - 4.0 * s).max(1.0),
-                    ],
-                    ACCENT,
+                let item = [
+                    item_rect[0] + 3.0 * s,
+                    item_rect[1] + 1.0 * s,
+                    (item_rect[2] - 6.0 * s).max(1.0),
+                    (item_rect[3] - 2.0 * s).max(1.0),
+                ];
+                ctx.ui.rounded_rect_gradient(
+                    item,
+                    item_radius,
+                    [0.34, 0.64, 1.0, 0.42],
+                    [0.16, 0.38, 0.92, 0.28],
+                );
+                ctx.ui.rounded_outline_gradient(
+                    item,
+                    item_radius,
+                    1.0,
+                    [0.76, 0.93, 1.0, 0.60],
+                    [0.30, 0.58, 1.0, 0.25],
                 );
             }
             let color = if !entry.enabled {
-                [0.30, 0.33, 0.38, 1.0]
+                [0.38, 0.42, 0.50, 1.0]
             } else if hovered {
                 [1.0, 1.0, 1.0, 1.0]
             } else {
-                EDITOR_TEXT
+                [0.93, 0.95, 1.0, 1.0]
             };
             ctx.draw_text_clipped(
-                item_rect[0] + 8.0 * s,
-                item_rect[1] + (item_rect[3] - 9.5 * s * 1.25) * 0.5,
-                9.5 * s,
+                item_rect[0] + 10.0 * s,
+                item_rect[1] + (item_rect[3] - 10.0 * s * 1.25) * 0.5,
+                10.0 * s,
                 color,
                 &entry.label,
                 *item_rect,
@@ -4342,6 +4513,16 @@ fn ruler_tick_step(span: f32) -> f32 {
     100.0
 }
 
+fn diamond(ctx: &mut PaintCtx<'_>, center: [f32; 2], radius: f32, color: [f32; 4]) {
+    let [cx, cy] = center;
+    let top = [cx, cy - radius];
+    let right = [cx + radius, cy];
+    let bottom = [cx, cy + radius];
+    let left = [cx - radius, cy];
+    ctx.ui.triangle(top, right, bottom, color);
+    ctx.ui.triangle(top, bottom, left, color);
+}
+
 fn draw_keyframes(
     ctx: &mut PaintCtx<'_>,
     rect: [f32; 4],
@@ -4359,24 +4540,29 @@ fn draw_keyframes(
         let kx = rect[0] + u * rect[2];
         let ky = rect[1] + rect[3] * 0.62;
         let is_selected = selected_indices.contains(&index);
-        let half = if is_selected { 5.0 * s } else { 3.5 * s };
+        let half = if is_selected { 5.6 * s } else { 4.0 * s };
         let color = if is_selected {
-            [1.0, 0.82, 0.28, 1.0]
+            [1.0, 0.86, 0.36, 1.0]
         } else if selected {
             [1.0, 1.0, 1.0, 1.0]
         } else {
-            [1.0, 0.96, 0.86, 0.95]
+            [1.0, 0.97, 0.88, 0.96]
         };
         if is_selected {
-            ctx.ui.outline(
-                [kx - half, ky - half, half * 2.0, half * 2.0],
-                [1.0, 0.82, 0.28, 0.95],
-            );
+            ctx.ui
+                .circle([kx, ky], half + 4.0 * s, [1.0, 0.82, 0.28, 0.20]);
         }
-        ctx.ui
-            .rect([kx - half, ky - 1.8 * s, half * 2.0, 3.6 * s], color);
-        ctx.ui
-            .rect([kx - 1.8 * s, ky - half, 3.6 * s, half * 2.0], color);
+        // Dark seat under the diamond keeps it readable on bright clips.
+        diamond(
+            ctx,
+            [kx, ky + 0.8 * s],
+            half + 1.2 * s,
+            [0.0, 0.0, 0.0, 0.34],
+        );
+        diamond(ctx, [kx, ky], half, color);
+        if is_selected {
+            ctx.ui.circle([kx, ky], half * 0.34, [1.0, 1.0, 1.0, 0.96]);
+        }
     }
 }
 
@@ -4390,7 +4576,12 @@ mod tests {
 
     #[test]
     fn host_layout_fits_common_editor_windows() {
-        for (w, h) in [(1024.0, 768.0), (1280.0, 800.0), (1600.0, 900.0)] {
+        for (w, h) in [
+            (720.0, 520.0),
+            (1024.0, 768.0),
+            (1280.0, 800.0),
+            (1600.0, 900.0),
+        ] {
             let layout = host_layout(w, h);
             for rect in [
                 layout.top_bar,
@@ -6427,13 +6618,56 @@ mod tests {
     }
 
     #[test]
+    fn timeline_tracks_and_top_bar_modes_fit_compact_windows() {
+        for (w, h) in [(720.0, 520.0), (1024.0, 768.0), (1280.0, 800.0)] {
+            let layout = host_layout(w, h);
+            let s = layout.scale;
+            let geom = timeline_geometry(&layout, 3, 0.0, 8.0, 8.0);
+            assert_eq!(geom.visible_tracks, 3);
+            let panel_bottom = layout.timeline[1] + layout.timeline[3];
+            let tracks_bottom = geom.tracks_y + 3.0 * geom.track_h;
+            assert!(
+                tracks_bottom <= panel_bottom - 10.0 * s + 0.01,
+                "{w}x{h}: tracks end {tracks_bottom} past panel bottom {panel_bottom} (track_h={})",
+                geom.track_h
+            );
+            assert!(geom.track_h >= 22.0 * s - 0.01);
+            // The three mode pills, search capsule and low-motion button never
+            // overlap on the top bar, including the compact 720x520 layout.
+            let stage = crate::studio::StageLayout {
+                width: w,
+                height: h,
+                scale: s,
+                top_bar: layout.top_bar,
+                left: layout.assets,
+                right: layout.inspector,
+                bottom: [0.0; 4],
+            };
+            let search = crate::studio::search_box_rect(&stage);
+            let modes_x = layout.top_bar[0] + if w < 1000.0 { 98.0 } else { 132.0 } * s;
+            let mode_w = 46.0 * s;
+            let modes_end = modes_x + 3.0 * mode_w + 2.0 * 3.0 * s;
+            assert!(
+                search[0] >= modes_end + 6.0 * s,
+                "{w}x{h}: search overlaps modes"
+            );
+            let low_x = layout.top_bar[0] + layout.top_bar[2] - 8.0 * s - 58.0 * s;
+            assert!(
+                search[0] + search[2] <= low_x,
+                "{w}x{h}: search overlaps low-motion button"
+            );
+            assert!(search[3] >= 22.0, "{w}x{h}: search capsule too short");
+        }
+    }
+
+    #[test]
     fn exhibit_hall_opens_from_top_bar_and_switches_icons_components_and_audio() {
         let layout = host_layout(1280.0, 800.0);
         let mut host = EditorHostState::new(None);
         let s = layout.scale;
         // Third top-bar mode button: 编辑 / 展台 / 展馆.
         let top = layout.top_bar;
-        let modes_x = top[0] + 94.0 * s;
+        let modes_x = top[0] + 132.0 * s;
         let mode_w = 46.0 * s;
         let exhibit_btn = [
             modes_x + 2.0 * (mode_w + 3.0 * s) + mode_w * 0.5,
@@ -6453,9 +6687,9 @@ mod tests {
         let left = layout.assets;
         let pad = 12.0 * s;
         let gap = 3.0 * s;
-        let chip_h = 18.0 * s;
+        let chip_h = 19.5 * s;
         let cw = (left[2] - 2.0 * pad - gap) * 0.5;
-        let cat_y0 = left[1] + pad + 20.0 * s;
+        let cat_y0 = left[1] + pad + 21.0 * s;
         let cat_center = |index: usize| -> [f32; 2] {
             let col = index % 2;
             let row = index / 2;
@@ -6476,7 +6710,7 @@ mod tests {
         let row_h = 30.0 * s;
         let row1 = [
             left[0] + left[2] * 0.5,
-            list_y + 2.0 * s + (row_h + 2.0 * s) + row_h * 0.5,
+            list_y + 4.0 * s + (row_h + 2.0 * s) + row_h * 0.5,
         ];
         click_host(&mut host, &layout, row1);
         assert_eq!(host.studio.hall().selected_id(), "icon.shield");
@@ -6484,17 +6718,17 @@ mod tests {
         let content = layout.viewport_content;
         let stage_s = (content[3] / 360.0).clamp(0.55, 1.9);
         let stage_content = [
-            content[0] + 12.0 * stage_s,
-            content[1] + 28.0 * stage_s,
-            content[2] - 24.0 * stage_s,
-            content[3] - 40.0 * stage_s,
+            content[0] + 14.0 * stage_s,
+            content[1] + 31.0 * stage_s,
+            content[2] - 28.0 * stage_s,
+            content[3] - 49.0 * stage_s,
         ];
         let sizes = crate::exhibit::IconLab::SIZES;
         let brick_gap = 6.0 * stage_s;
         let brick_w = ((stage_content[2] - brick_gap * (sizes.len() as f32 - 1.0))
             / sizes.len() as f32)
             .max(30.0 * stage_s);
-        let brick_y = stage_content[1] + stage_content[3] - 62.0 * stage_s;
+        let brick_y = stage_content[1] + stage_content[3] - 70.0 * stage_s;
         let brick0 = [stage_content[0] + brick_w * 0.5, brick_y + 26.0 * stage_s];
         let before_size = host.studio.hall().icon_lab.size;
         click_host(&mut host, &layout, brick0);
@@ -6543,7 +6777,7 @@ mod tests {
         assert_eq!(host.studio.hall().selected_id(), "audio.sentinel-hum");
         let row2 = [
             left[0] + left[2] * 0.5,
-            list_y + 2.0 * s + 1.0 * (row_h + 2.0 * s) + row_h * 0.5,
+            list_y + 4.0 * s + 1.0 * (row_h + 2.0 * s) + row_h * 0.5,
         ];
         click_host(&mut host, &layout, row2);
         assert_eq!(host.studio.hall().selected_id(), "audio.collect");

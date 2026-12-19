@@ -126,13 +126,13 @@ impl DeviceState {
         let _ = self.mixer.render(&mut self.scratch);
         out.fill(0.0);
         if channels == 1 {
-            for frame in 0..frames {
-                out[frame] = (self.scratch[frame * 2] + self.scratch[frame * 2 + 1]) * 0.5;
+            for (frame, sample) in out.iter_mut().enumerate().take(frames) {
+                *sample = (self.scratch[frame * 2] + self.scratch[frame * 2 + 1]) * 0.5;
             }
         } else {
-            for frame in 0..frames {
-                out[frame * channels] = self.scratch[frame * 2];
-                out[frame * channels + 1] = self.scratch[frame * 2 + 1];
+            for (frame, dst) in out.chunks_exact_mut(channels).enumerate().take(frames) {
+                dst[0] = self.scratch[frame * 2];
+                dst[1] = self.scratch[frame * 2 + 1];
             }
         }
     }

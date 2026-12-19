@@ -33,8 +33,8 @@ use crate::exhibit::{
     VideoExhibitInfo, icon_shapes,
 };
 use crate::studio_ui::{
-    ACCENT, ACCENT_FILL, EDITOR_ACCENT, EDITOR_DIM, EDITOR_TEXT, OUTLINE, PaintCtx, SURFACE_HOVER,
-    TEXT, TEXT_DIM, ValueFormat, motion_label, rect_contains, wrap_text,
+    ACCENT, EDITOR_ACCENT, EDITOR_DIM, EDITOR_TEXT, PaintCtx, TEXT, TEXT_DIM, ValueFormat,
+    motion_label, rect_contains, wrap_text,
 };
 use crate::video_lib::{VIDEO_DIR, VideoLibrary, VideoSummary};
 
@@ -159,12 +159,13 @@ pub(crate) fn stage_layout(width: f32, height: f32) -> StageLayout {
 pub(crate) fn search_box_rect(layout: &StageLayout) -> [f32; 4] {
     let s = layout.scale;
     let [x, y, w, h] = layout.top_bar;
-    let modes_x = x + 94.0 * s;
+    let modes_x = x + if layout.width < 1000.0 { 98.0 } else { 132.0 } * s;
     let mode_w = 46.0 * s;
     let sx = modes_x + 3.0 * mode_w + 2.0 * 3.0 * s + 10.0 * s;
     let low_w = 58.0 * s;
     let sw = (x + w - 8.0 * s - low_w - 10.0 * s - sx).max(80.0 * s);
-    [sx, y + (h - 26.0 * s) * 0.5, sw, 26.0 * s]
+    let box_h = (26.0 * s).max(22.0);
+    [sx, y + (h - box_h) * 0.5, sw, box_h]
 }
 
 pub(crate) fn sidebar_list_rect(layout: &StageLayout) -> [f32; 4] {
@@ -2829,31 +2830,38 @@ impl StudioState {
     }
 
     pub(crate) fn paint_panel_backdrop(ctx: &mut PaintCtx<'_>, rect: [f32; 4], s: f32) {
-        // Light smoked scrim keeps labels crisp while the liquid glass rim,
-        // refraction and blurred 3D backdrop remain visible at the edges.
-        ctx.ui.rect(
-            [
-                rect[0] + 3.0 * s,
-                rect[1] + 3.0 * s,
-                (rect[2] - 6.0 * s).max(1.0),
-                (rect[3] - 6.0 * s).max(1.0),
-            ],
-            [0.0, 0.0, 0.0, 0.20],
+        // The GPU glass pass already owns the rounded shape, refraction, rim
+        // and shadow. Inside it we only add a soft smoked gradient (darker
+        // toward the bottom for text legibility, nearly clear at the top so
+        // the blurred aurora backdrop shines through) - no second square
+        // outline, which made every panel read as a box inside a box.
+        let inset = 1.5 * s;
+        let inner = [
+            rect[0] + inset,
+            rect[1] + inset,
+            (rect[2] - inset * 2.0).max(1.0),
+            (rect[3] - inset * 2.0).max(1.0),
+        ];
+        let radius = (25.0 * s - inset).clamp(15.0, 32.0);
+        ctx.ui.rounded_rect_gradient(
+            inner,
+            radius,
+            [0.015, 0.025, 0.060, 0.10],
+            [0.010, 0.015, 0.040, 0.46],
         );
-        ctx.ui.outline(rect, [1.0, 1.0, 1.0, 0.16]);
-        // Bright top sheen + cool corner accent: crisp iOS 26 glass edge.
-        ctx.ui.rect(
+        // A thin spectral glint running along the top edge, kept clear of the
+        // rounded corners so it reads as light on the rim, not a border.
+        let glint_inset = radius * 0.85;
+        ctx.ui.rounded_rect_gradient(
             [
-                rect[0] + 16.0 * s,
-                rect[1] + 1.0,
-                (rect[2] - 32.0 * s).max(1.0),
-                1.0,
+                rect[0] + glint_inset,
+                rect[1] + 1.3,
+                (rect[2] - glint_inset * 2.0).max(1.0),
+                1.4,
             ],
-            [1.0, 1.0, 1.0, 0.16],
-        );
-        ctx.ui.rect(
-            [rect[0] + 14.0 * s, rect[1] + 1.0, 36.0 * s, 1.5],
-            [ACCENT[0], ACCENT[1], ACCENT[2], 0.55],
+            0.7,
+            [0.86, 0.95, 1.0, 0.24],
+            [0.55, 0.72, 1.0, 0.03],
         );
     }
 
@@ -2863,33 +2871,63 @@ impl StudioState {
         let rect = layout.top_bar;
         let [x, y, w, h] = rect;
         Self::paint_panel_backdrop(ctx, rect, s);
-        let brand_px = 14.0 * s;
+        let narrow = layout.width < 1000.0;
+        // Glowing spectrum mark + brand wordmark.
+        let mark = 22.0 * s;
+        let mark_rect = [x + 14.0 * s, y + (h - mark) * 0.5, mark, mark];
+        ctx.ui
+            .rounded_shadow(mark_rect, 8.0 * s, 6.0 * s, 1.5, [0.30, 0.64, 1.0, 0.42]);
+        ctx.ui.rounded_rect_gradient(
+            mark_rect,
+            8.0 * s,
+            [0.58, 0.88, 1.0, 1.0],
+            [0.24, 0.36, 0.98, 1.0],
+        );
+        ctx.ui.rounded_outline_gradient(
+            mark_rect,
+            8.0 * s,
+            1.0,
+            [0.95, 0.99, 1.0, 0.85],
+            [0.44, 0.70, 1.0, 0.35],
+        );
+        let triangle = 4.4 * s;
+        let mc = [mark_rect[0] + mark * 0.5, mark_rect[1] + mark * 0.5];
+        ctx.ui.triangle(
+            [mc[0] - triangle * 0.72, mc[1] + triangle * 0.85],
+            [mc[0] + triangle, mc[1]],
+            [mc[0] - triangle * 0.72, mc[1] - triangle * 0.85],
+            [1.0, 1.0, 1.0, 0.96],
+        );
+        let brand_px = 15.0 * s;
         ctx.draw_text(
-            x + 10.0 * s,
-            y + (h - brand_px * 1.25) * 0.5,
+            x + 42.0 * s,
+            y + (h - brand_px * 1.25) * 0.5 - 1.0 * s,
             brand_px,
-            ACCENT,
+            [0.98, 0.99, 1.0, 1.0],
             "TRIT",
         );
-        ctx.draw_text_clipped(
-            x + 48.0 * s,
-            y + (h - 10.0 * s * 1.25) * 0.5,
-            10.0 * s,
-            EDITOR_DIM,
-            if has_font { "3D 引擎" } else { "3D ENGINE" },
-            rect,
-        );
+        if !narrow {
+            let brand_w = ctx.measure("TRIT", brand_px);
+            ctx.draw_text_clipped(
+                x + 42.0 * s + brand_w + 6.0 * s,
+                y + (h - 9.5 * s * 1.25) * 0.5 + 1.5 * s,
+                9.5 * s,
+                [0.68, 0.78, 0.94, 1.0],
+                if has_font { "3D 引擎" } else { "3D ENGINE" },
+                rect,
+            );
+        }
 
-        let modes_x = x + 94.0 * s;
+        let modes_x = x + if narrow { 98.0 } else { 132.0 } * s;
         let mode_w = 46.0 * s;
-        let mode_h = 26.0 * s;
+        let mode_h = (26.0 * s).max(22.0);
         let my = y + (h - mode_h) * 0.5;
         if ctx.button(
             0x10,
             [modes_x, my, mode_w, mode_h],
             EditorMode::Edit.label(has_font),
             self.mode == EditorMode::Edit,
-            10.5 * s,
+            11.5 * s,
         ) {
             self.set_mode(EditorMode::Edit);
         }
@@ -2898,7 +2936,7 @@ impl StudioState {
             [modes_x + mode_w + 3.0 * s, my, mode_w, mode_h],
             EditorMode::Showcase.label(has_font),
             self.mode == EditorMode::Showcase,
-            10.5 * s,
+            11.5 * s,
         ) {
             self.set_mode(EditorMode::Showcase);
         }
@@ -2907,24 +2945,101 @@ impl StudioState {
             [modes_x + 2.0 * (mode_w + 3.0 * s), my, mode_w, mode_h],
             EditorMode::Exhibit.label(has_font),
             self.mode == EditorMode::Exhibit,
-            10.5 * s,
+            11.5 * s,
         ) {
             self.set_mode(EditorMode::Exhibit);
         }
 
-        // Search box (click to focus; typing is routed from the window).
+        // Search field: frosted capsule with a drawn magnifier icon.
         let sr = search_box_rect(layout);
-        ctx.ui.rect(sr, [0.0, 0.0, 0.0, 0.30]);
+        let sr_radius = PaintCtx::capsule(sr);
+        let search_hover = rect_contains(sr, ctx.pointer);
+        if self.search_focused {
+            ctx.ui
+                .rounded_shadow(sr, sr_radius, 7.0, 1.5, [0.26, 0.62, 1.0, 0.32]);
+        }
+        ctx.ui.rounded_rect_gradient(
+            sr,
+            sr_radius,
+            if self.search_focused {
+                [0.05, 0.09, 0.19, 0.62]
+            } else {
+                [0.03, 0.05, 0.12, 0.52]
+            },
+            if self.search_focused {
+                [0.03, 0.06, 0.14, 0.54]
+            } else {
+                [0.02, 0.03, 0.09, 0.44]
+            },
+        );
+        ctx.ui.rounded_outline_gradient(
+            sr,
+            sr_radius,
+            1.1,
+            if self.search_focused {
+                [0.62, 0.88, 1.0, 0.92]
+            } else if search_hover {
+                [1.0, 1.0, 1.0, 0.62]
+            } else {
+                [1.0, 1.0, 1.0, 0.34]
+            },
+            if self.search_focused {
+                [0.28, 0.58, 1.0, 0.48]
+            } else {
+                [1.0, 1.0, 1.0, 0.10]
+            },
+        );
+        let icon_c = [sr[0] + 14.0 * s, sr[1] + sr[3] * 0.5 - 1.0 * s];
+        let icon_r = 4.6 * s;
+        ctx.ui.circle(
+            icon_c,
+            icon_r + 1.1 * s,
+            if self.search_focused {
+                [0.36, 0.72, 1.0, 0.35]
+            } else {
+                [0.66, 0.78, 0.96, 0.42]
+            },
+        );
+        ctx.ui.circle(
+            icon_c,
+            icon_r,
+            if self.search_focused {
+                [0.36, 0.72, 1.0, 0.95]
+            } else {
+                [0.66, 0.78, 0.96, 0.85]
+            },
+        );
         ctx.ui
-            .outline(sr, if self.search_focused { ACCENT } else { OUTLINE });
-        let text_x = sr[0] + 8.0 * s;
-        let text_y = sr[1] + (sr[3] - 11.5 * s * 1.25) * 0.5;
+            .circle(icon_c, icon_r - 1.3 * s, [0.035, 0.06, 0.13, 1.0]);
+        let handle = [
+            icon_c[0] + icon_r * 0.72,
+            icon_c[1] + icon_r * 0.72,
+            icon_c[0] + icon_r * 1.45 + 1.2 * s,
+            icon_c[1] + icon_r * 1.45 + 1.2 * s,
+        ];
+        ctx.ui.rounded_rect(
+            [
+                handle[0],
+                handle[1],
+                (handle[2] - handle[0]).max(1.5 * s),
+                (handle[3] - handle[1]).max(1.5 * s),
+            ],
+            1.2 * s,
+            if self.search_focused {
+                [0.52, 0.82, 1.0, 0.95]
+            } else {
+                [0.72, 0.82, 0.97, 0.80]
+            },
+        );
+        let text_x = sr[0] + 26.0 * s;
+        let text_px = 12.0 * s;
+        let text_y = sr[1] + (sr[3] - text_px * 1.25) * 0.5;
         if self.search_query.is_empty() {
             ctx.draw_text_clipped(
                 text_x,
                 text_y,
-                11.0 * s,
-                EDITOR_DIM,
+                text_px,
+                [0.70, 0.78, 0.92, 1.0],
                 if has_font {
                     "搜索物资、角色、模型、动作、贴图、展台…"
                 } else {
@@ -2933,38 +3048,38 @@ impl StudioState {
                 sr,
             );
         } else {
-            ctx.draw_text_clipped(
-                text_x,
-                text_y,
-                11.5 * s,
-                EDITOR_TEXT,
-                &self.search_query,
-                sr,
-            );
+            ctx.draw_text_clipped(text_x, text_y, text_px, TEXT, &self.search_query, sr);
             if self.search_focused && (self.time_s * 2.0).fract() < 0.55 {
-                let tw = ctx.measure(&self.search_query, 11.5 * s);
-                let cx = (text_x + tw + 2.0 * s).min(sr[0] + sr[2] - 30.0 * s);
-                ctx.ui
-                    .rect([cx, sr[1] + 5.0 * s, 1.5 * s, sr[3] - 10.0 * s], ACCENT);
+                let tw = ctx.measure(&self.search_query, text_px);
+                let cx = (text_x + tw + 2.0 * s).min(sr[0] + sr[2] - 34.0 * s);
+                ctx.ui.rounded_rect(
+                    [cx, sr[1] + 7.0 * s, 1.8 * s, sr[3] - 14.0 * s],
+                    0.9 * s,
+                    ACCENT,
+                );
             }
         }
         if !self.search_query.is_empty() {
             let clear_rect = [
-                sr[0] + sr[2] - 24.0 * s,
-                sr[1] + 3.0 * s,
-                20.0 * s,
-                sr[3] - 6.0 * s,
+                sr[0] + sr[2] - 26.0 * s,
+                sr[1] + 4.0 * s,
+                18.0 * s,
+                sr[3] - 8.0 * s,
             ];
             let clear_hover = rect_contains(clear_rect, ctx.pointer);
             let clear_clicked = ctx.try_press(0x13, clear_hover);
             if clear_hover {
-                ctx.ui.rect(clear_rect, SURFACE_HOVER);
+                ctx.ui.rounded_rect(
+                    clear_rect,
+                    PaintCtx::capsule(clear_rect),
+                    [1.0, 1.0, 1.0, 0.18],
+                );
             }
-            let cw = ctx.measure("×", 13.0 * s);
+            let cw = ctx.measure("×", 12.0 * s);
             ctx.draw_text(
                 clear_rect[0] + (clear_rect[2] - cw) * 0.5,
-                clear_rect[1] + (clear_rect[3] - 13.0 * s * 1.25) * 0.5,
-                13.0 * s,
+                clear_rect[1] + (clear_rect[3] - 12.0 * s * 1.25) * 0.5,
+                12.0 * s,
                 if clear_hover { TEXT } else { TEXT_DIM },
                 "×",
             );
@@ -3006,25 +3121,32 @@ impl StudioState {
         let panel = layout.left;
         Self::paint_panel_backdrop(ctx, panel, s);
         let [px, py, pw, _ph] = panel;
-        let pad = 12.0 * s;
+        let pad = 14.0 * s;
         let ix = px + pad;
         let iw = pw - 2.0 * pad;
         let mut hy = py + pad;
+        // Accent dot + section title.
+        ctx.ui.circle([ix + 4.0 * s, hy + 8.5 * s], 3.2 * s, ACCENT);
+        ctx.ui.circle(
+            [ix + 4.0 * s, hy + 8.5 * s],
+            6.2 * s,
+            [ACCENT[0], ACCENT[1], ACCENT[2], 0.22],
+        );
         ctx.draw_text(
-            ix,
+            ix + 14.0 * s,
             hy,
-            12.5 * s,
-            EDITOR_TEXT,
+            13.0 * s,
+            [0.98, 0.99, 1.0, 1.0],
             if has_font { "物资 Assets" } else { "ASSETS" },
         );
-        let scan_w = 56.0 * s;
-        let scan_rect = [ix + iw - scan_w, hy - 4.0 * s, scan_w, 20.0 * s];
+        let scan_w = 58.0 * s;
+        let scan_rect = [ix + iw - scan_w, hy - 4.0 * s, scan_w, 22.0 * s];
         if ctx.button(
             0x1F,
             scan_rect,
             if has_font { "扫描模型" } else { "SCAN" },
             false,
-            9.2 * s,
+            9.5 * s,
         ) {
             let (added, error) = self.scan_model_files();
             let total = self.model_count();
@@ -3043,21 +3165,27 @@ impl StudioState {
         } else {
             format!("{shown}/{}", self.catalog.len())
         };
-        let count_w = ctx.measure(&count_text, 9.5 * s);
+        let count_w = ctx.measure(&count_text, 10.0 * s);
         ctx.draw_text(
-            scan_rect[0] - count_w - 6.0 * s,
-            hy + 2.0 * s,
-            9.5 * s,
-            EDITOR_DIM,
+            scan_rect[0] - count_w - 7.0 * s,
+            hy + 2.5 * s,
+            10.0 * s,
+            [0.68, 0.77, 0.92, 1.0],
             &count_text,
         );
         hy += 22.0 * s;
-        ctx.ui.rect([ix, hy, iw, 1.0], [1.0, 1.0, 1.0, 0.12]);
+        ctx.ui.rounded_rect_gradient(
+            [ix, hy, iw, 1.0],
+            0.5,
+            [1.0, 1.0, 1.0, 0.18],
+            [1.0, 1.0, 1.0, 0.02],
+        );
 
         let list_rect = sidebar_list_rect(layout);
         let rows = self.sidebar_rows();
-        let header_h = 20.0 * s;
-        let item_h = 40.0 * s;
+        let compact = layout.width < 1000.0;
+        let header_h = (21.0 * s).max(18.0);
+        let item_h = (42.0 * s).max(36.0);
         let total_h: f32 = rows
             .iter()
             .map(|row| match row {
@@ -3093,11 +3221,16 @@ impl StudioState {
             match row {
                 SidebarRow::Header(category) => {
                     if row_y + header_h > list_rect[1] && row_y < list_rect[1] + list_rect[3] {
+                        ctx.ui.rounded_rect(
+                            [list_rect[0] + 1.0 * s, row_y + 5.0 * s, 2.4 * s, 10.0 * s],
+                            1.2 * s,
+                            [ACCENT[0], ACCENT[1], ACCENT[2], 0.85],
+                        );
                         ctx.draw_text(
-                            list_rect[0] + 2.0 * s,
-                            row_y + 5.0 * s,
-                            9.5 * s,
-                            EDITOR_ACCENT,
+                            list_rect[0] + 8.0 * s,
+                            row_y + 3.5 * s,
+                            10.0 * s,
+                            [0.62, 0.86, 1.0, 1.0],
                             if has_font {
                                 category.label_cn()
                             } else {
@@ -3108,141 +3241,274 @@ impl StudioState {
                     row_y += header_h;
                 }
                 SidebarRow::Item(item) => {
-                    if row_y + item_h > list_rect[1] && row_y < list_rect[1] + list_rect[3] {
-                        let row_rect = [list_rect[0], row_y, list_rect[2], item_h - 3.0 * s];
+                    let row_fully_inside =
+                        row_y + (item_h - 4.0 * s) <= list_rect[1] + list_rect[3] + 0.5;
+                    if row_fully_inside
+                        && row_y + item_h > list_rect[1]
+                        && row_y < list_rect[1] + list_rect[3]
+                    {
+                        let row_rect = [list_rect[0], row_y, list_rect[2], item_h - 4.0 * s];
+                        let row_radius = 12.0 * s;
                         let selected = self.selected_asset.as_deref() == Some(item.id.as_str());
                         let hovered = rect_contains(row_rect, ctx.pointer);
                         if ctx.try_press(0x200 + row_index as u32, hovered) {
                             clicked_item = Some(item.id.clone());
                         }
-                        ctx.ui.rect(
-                            row_rect,
-                            if selected {
-                                ACCENT_FILL
-                            } else if hovered {
-                                SURFACE_HOVER
-                            } else {
-                                [1.0, 1.0, 1.0, 0.035]
-                            },
-                        );
-                        ctx.ui.outline(
-                            row_rect,
-                            if selected {
-                                ACCENT
-                            } else {
-                                [0.0, 0.0, 0.0, 0.0]
-                            },
-                        );
-                        let side = 26.0 * s;
+                        if selected {
+                            ctx.ui.rounded_shadow(
+                                row_rect,
+                                row_radius,
+                                6.0 * s,
+                                1.5,
+                                [0.22, 0.58, 1.0, 0.30],
+                            );
+                            ctx.ui.rounded_rect_gradient(
+                                row_rect,
+                                row_radius,
+                                [0.045, 0.26, 1.0, 0.66],
+                                [0.008, 0.085, 0.74, 0.46],
+                            );
+                            ctx.ui.rounded_outline_gradient(
+                                row_rect,
+                                row_radius,
+                                1.1,
+                                [0.84, 0.96, 1.0, 0.86],
+                                [0.30, 0.60, 1.0, 0.36],
+                            );
+                        } else if hovered {
+                            ctx.ui.rounded_rect_gradient(
+                                row_rect,
+                                row_radius,
+                                [1.0, 1.0, 1.0, 0.15],
+                                [1.0, 1.0, 1.0, 0.05],
+                            );
+                            ctx.ui.rounded_outline_gradient(
+                                row_rect,
+                                row_radius,
+                                1.0,
+                                [1.0, 1.0, 1.0, 0.38],
+                                [1.0, 1.0, 1.0, 0.10],
+                            );
+                        }
+                        let side = 28.0 * s;
                         let icon = [
                             row_rect[0] + 5.0 * s,
                             row_rect[1] + (row_rect[3] - side) * 0.5,
                             side,
                             side,
                         ];
+                        let icon_r = 8.0 * s;
                         match &item.kind {
                             AssetKind::ActorTemplate { asset, .. }
                             | AssetKind::Appearance { asset } => {
                                 let color = material_color(*asset);
-                                ctx.ui.rect(icon, color);
-                                ctx.ui.outline(icon, [1.0, 1.0, 1.0, 0.45]);
-                                ctx.ui.rect(
-                                    [icon[0] + 4.0 * s, icon[1] + 4.0 * s, 9.0 * s, 2.0 * s],
-                                    [1.0, 1.0, 1.0, 0.60],
+                                ctx.ui.rounded_shadow(
+                                    icon,
+                                    icon_r,
+                                    4.0 * s,
+                                    1.0,
+                                    [0.0, 0.0, 0.0, 0.32],
+                                );
+                                ctx.ui.rounded_rect_gradient(
+                                    icon,
+                                    icon_r,
+                                    [
+                                        (color[0] * 1.25 + 0.10).min(1.0),
+                                        (color[1] * 1.25 + 0.10).min(1.0),
+                                        (color[2] * 1.25 + 0.10).min(1.0),
+                                        color[3],
+                                    ],
+                                    [color[0] * 0.68, color[1] * 0.68, color[2] * 0.68, color[3]],
+                                );
+                                // Glassy top highlight and rim.
+                                ctx.ui.rounded_rect_gradient(
+                                    [
+                                        icon[0] + 3.0 * s,
+                                        icon[1] + 1.6 * s,
+                                        icon[2] - 6.0 * s,
+                                        icon[3] * 0.42,
+                                    ],
+                                    icon_r * 0.55,
+                                    [1.0, 1.0, 1.0, 0.42],
+                                    [1.0, 1.0, 1.0, 0.0],
+                                );
+                                ctx.ui.rounded_outline_gradient(
+                                    icon,
+                                    icon_r,
+                                    1.0,
+                                    [1.0, 1.0, 1.0, 0.68],
+                                    [1.0, 1.0, 1.0, 0.16],
                                 );
                             }
                             AssetKind::Model { stats, .. } => {
-                                ctx.ui.rect(icon, [0.0, 0.0, 0.0, 0.32]);
-                                ctx.ui.outline(icon, OUTLINE);
-                                let c = 3.0 * s;
+                                ctx.ui.rounded_rect_gradient(
+                                    icon,
+                                    icon_r,
+                                    [0.06, 0.09, 0.16, 0.72],
+                                    [0.02, 0.03, 0.07, 0.62],
+                                );
+                                ctx.ui.rounded_outline_gradient(
+                                    icon,
+                                    icon_r,
+                                    1.0,
+                                    [1.0, 1.0, 1.0, 0.46],
+                                    [1.0, 1.0, 1.0, 0.12],
+                                );
+                                let c = 3.4 * s;
                                 let cube = [
-                                    [icon[0] + 8.0 * s, icon[1] + 4.0 * s],
-                                    [icon[0] + 15.0 * s, icon[1] + 8.0 * s],
-                                    [icon[0] + 15.0 * s, icon[1] + 16.0 * s],
-                                    [icon[0] + 8.0 * s, icon[1] + 20.0 * s],
-                                    [icon[0] + 3.0 * s, icon[1] + 16.0 * s],
-                                    [icon[0] + 3.0 * s, icon[1] + 8.0 * s],
+                                    [icon[0] + 14.0 * s, icon[1] + 5.0 * s],
+                                    [icon[0] + 20.0 * s, icon[1] + 8.5 * s],
+                                    [icon[0] + 20.0 * s, icon[1] + 17.0 * s],
+                                    [icon[0] + 14.0 * s, icon[1] + 21.0 * s],
+                                    [icon[0] + 8.0 * s, icon[1] + 17.0 * s],
+                                    [icon[0] + 8.0 * s, icon[1] + 8.5 * s],
                                 ];
                                 let tint = if stats.skinned {
-                                    [ACCENT[0], ACCENT[1], ACCENT[2], 0.85]
+                                    [0.46, 0.82, 1.0, 0.95]
                                 } else {
-                                    [0.80, 0.84, 0.92, 0.75]
+                                    [0.82, 0.87, 0.96, 0.86]
                                 };
                                 for point in cube {
-                                    ctx.ui
-                                        .rect([point[0] - c * 0.5, point[1] - c * 0.5, c, c], tint);
+                                    ctx.ui.circle(point, c * 0.72, tint);
                                 }
-                                ctx.ui.rect(
-                                    [icon[0] + 7.0 * s, icon[1] + 11.0 * s, 4.0 * s, 4.0 * s],
-                                    [1.0, 1.0, 1.0, 0.9],
+                                ctx.ui.circle(
+                                    [icon[0] + 14.0 * s, icon[1] + 13.0 * s],
+                                    2.2 * s,
+                                    [1.0, 1.0, 1.0, 0.96],
                                 );
                             }
                             AssetKind::Action(preset) => {
-                                ctx.ui.rect(icon, [0.0, 0.0, 0.0, 0.32]);
-                                ctx.ui.outline(icon, OUTLINE);
-                                let baseline = icon[1] + icon[3] - 4.0 * s;
-                                let span = (icon[3] - 8.0 * s).max(4.0 * s);
+                                ctx.ui.rounded_rect_gradient(
+                                    icon,
+                                    icon_r,
+                                    [0.06, 0.09, 0.16, 0.72],
+                                    [0.02, 0.03, 0.07, 0.62],
+                                );
+                                ctx.ui.rounded_outline_gradient(
+                                    icon,
+                                    icon_r,
+                                    1.0,
+                                    [1.0, 1.0, 1.0, 0.46],
+                                    [1.0, 1.0, 1.0, 0.12],
+                                );
+                                let baseline = icon[1] + icon[3] - 5.0 * s;
+                                let span = (icon[3] - 10.0 * s).max(4.0 * s);
                                 for bar in 0..5 {
                                     let t = bar as f32 / 4.0;
                                     let v = sample_motion(*preset, t).clamp(0.0, 1.25) / 1.25;
-                                    let bh = (v * span).max(1.0);
+                                    let bh = (v * span).max(2.0 * s);
                                     let bx = icon[0]
-                                        + 4.0 * s
-                                        + bar as f32 * ((icon[2] - 8.0 * s) / 5.0);
-                                    ctx.ui.rect(
-                                        [bx, baseline - bh, 2.0 * s, bh],
-                                        [ACCENT[0], ACCENT[1], ACCENT[2], 0.9],
+                                        + 5.0 * s
+                                        + bar as f32 * ((icon[2] - 10.0 * s) / 4.4);
+                                    ctx.ui.rounded_rect_gradient(
+                                        [bx, baseline - bh, 2.6 * s, bh],
+                                        1.3 * s,
+                                        [0.62, 0.90, 1.0, 0.98],
+                                        [0.26, 0.58, 1.0, 0.92],
                                     );
                                 }
                             }
                             AssetKind::Texture { asset_id, .. } => {
-                                ctx.ui.rect(icon, [0.0, 0.0, 0.0, 0.32]);
-                                ctx.ui.outline(icon, OUTLINE);
+                                ctx.ui.rounded_rect_gradient(
+                                    icon,
+                                    icon_r,
+                                    [0.06, 0.09, 0.16, 0.72],
+                                    [0.02, 0.03, 0.07, 0.62],
+                                );
                                 if let Some(thumb) = self.assets.thumbnail(asset_id) {
                                     images.push(UiImage {
                                         rect_px: icon,
-                                        corner_radius_px: 3.0 * s,
+                                        corner_radius_px: icon_r,
                                         width: thumb.width,
                                         height: thumb.height,
                                         rgba8: thumb.pixels.clone(),
                                     });
                                 }
+                                ctx.ui.rounded_outline_gradient(
+                                    icon,
+                                    icon_r,
+                                    1.0,
+                                    [1.0, 1.0, 1.0, 0.52],
+                                    [1.0, 1.0, 1.0, 0.14],
+                                );
                             }
                             AssetKind::Stage(_) => {
-                                ctx.ui.rect(icon, [0.0, 0.0, 0.0, 0.32]);
-                                ctx.ui.outline(icon, OUTLINE);
-                                let dot = 6.0 * s;
-                                ctx.ui.rect(
-                                    [icon[0] + 5.0 * s, icon[1] + 5.0 * s, dot, dot],
-                                    [0.45, 0.78, 1.0, 1.0],
+                                ctx.ui.rounded_rect_gradient(
+                                    icon,
+                                    icon_r,
+                                    [0.07, 0.10, 0.18, 0.78],
+                                    [0.02, 0.04, 0.09, 0.62],
                                 );
-                                ctx.ui.rect(
-                                    [icon[0] + 15.0 * s, icon[1] + 9.0 * s, dot, dot],
-                                    [1.0, 0.80, 0.42, 1.0],
+                                ctx.ui.rounded_outline_gradient(
+                                    icon,
+                                    icon_r,
+                                    1.0,
+                                    [1.0, 1.0, 1.0, 0.46],
+                                    [1.0, 1.0, 1.0, 0.12],
                                 );
-                                ctx.ui.rect(
-                                    [icon[0] + 8.0 * s, icon[1] + 16.0 * s, dot, dot],
-                                    [0.65, 0.95, 0.72, 1.0],
-                                );
+                                let orbs = [
+                                    (icon[0] + 10.0 * s, icon[1] + 9.5 * s, [0.42, 0.76, 1.0]),
+                                    (icon[0] + 19.0 * s, icon[1] + 13.0 * s, [1.0, 0.76, 0.36]),
+                                    (icon[0] + 12.0 * s, icon[1] + 19.5 * s, [0.56, 0.94, 0.70]),
+                                ];
+                                for (ox, oy, color) in orbs {
+                                    ctx.ui.circle(
+                                        [ox, oy],
+                                        4.6 * s,
+                                        [color[0], color[1], color[2], 0.24],
+                                    );
+                                    ctx.ui.circle_gradient(
+                                        [ox, oy],
+                                        2.9 * s,
+                                        [
+                                            (color[0] + 0.25).min(1.0),
+                                            (color[1] + 0.25).min(1.0),
+                                            (color[2] + 0.25).min(1.0),
+                                            1.0,
+                                        ],
+                                        [color[0], color[1], color[2], 1.0],
+                                    );
+                                }
                             }
                         }
-                        let text_x = icon[0] + side + 6.0 * s;
+                        let text_x = icon[0] + side + 7.0 * s;
                         let text_w = (row_rect[0] + row_rect[2] - text_x - 4.0 * s).max(8.0 * s);
                         let clip = [text_x, row_rect[1], text_w, row_rect[3]];
+                        let name_px = (12.0 * s).max(10.5);
+                        let sub_px = (9.5 * s).max(9.0);
+                        let name_text =
+                            crate::studio_ui::ellipsize(ctx, &item.name_cn, name_px, text_w);
+                        let sub_raw = if compact {
+                            item.subtitle_cn
+                                .split(" · ")
+                                .next()
+                                .unwrap_or(item.subtitle_cn.as_str())
+                        } else {
+                            item.subtitle_cn.as_str()
+                        };
+                        let sub_text = crate::studio_ui::ellipsize(ctx, sub_raw, sub_px, text_w);
                         ctx.ui.push_clip(clip);
                         ctx.draw_text(
                             text_x,
-                            row_rect[1] + 4.0 * s,
-                            11.5 * s,
-                            if selected { EDITOR_TEXT } else { TEXT_DIM },
-                            &item.name_cn,
+                            row_rect[1] + 3.5 * s,
+                            name_px,
+                            if selected {
+                                [1.0, 1.0, 1.0, 1.0]
+                            } else {
+                                [0.93, 0.95, 1.0, 1.0]
+                            },
+                            &name_text,
                         );
                         ctx.draw_text(
                             text_x,
                             row_rect[1] + 21.0 * s,
-                            9.0 * s,
-                            EDITOR_DIM,
-                            &item.subtitle_cn,
+                            sub_px,
+                            if selected {
+                                [0.86, 0.93, 1.0, 1.0]
+                            } else {
+                                [0.70, 0.77, 0.90, 1.0]
+                            },
+                            &sub_text,
                         );
                         ctx.ui.pop_clip();
                     }
@@ -3251,16 +3517,41 @@ impl StudioState {
             }
         }
         ctx.ui.pop_clip();
+        if max_scroll > 0.0 {
+            let fade_h = 24.0 * s;
+            let fade = [
+                list_rect[0],
+                list_rect[1] + list_rect[3] - fade_h,
+                list_rect[2] - 6.0 * s,
+                fade_h,
+            ];
+            ctx.ui.rounded_rect_gradient(
+                fade,
+                4.0 * s,
+                [0.010, 0.016, 0.040, 0.0],
+                [0.006, 0.010, 0.026, 0.70],
+            );
+        }
 
         if total_h > list_rect[3] && max_scroll > 0.0 {
-            let track_x = list_rect[0] + list_rect[2] - 2.0 * s;
-            let track = [track_x, list_rect[1], 2.0 * s, list_rect[3]];
-            ctx.ui.rect(track, [1.0, 1.0, 1.0, 0.08]);
+            let track_x = list_rect[0] + list_rect[2] - 2.5 * s;
+            let track = [
+                track_x,
+                list_rect[1] + 2.0 * s,
+                3.0 * s,
+                list_rect[3] - 4.0 * s,
+            ];
+            ctx.ui.rounded_rect(track, 1.5 * s, [1.0, 1.0, 1.0, 0.10]);
             let frac = list_rect[3] / total_h;
-            let thumb_h = (list_rect[3] * frac).max(18.0 * s);
-            let ty = list_rect[1] + (list_rect[3] - thumb_h) * (scroll / max_scroll);
-            ctx.ui
-                .rect([track_x, ty, 2.0 * s, thumb_h], [1.0, 1.0, 1.0, 0.35]);
+            let thumb_h = (list_rect[3] * frac).max(20.0 * s);
+            let ty =
+                list_rect[1] + 2.0 * s + (list_rect[3] - 4.0 * s - thumb_h) * (scroll / max_scroll);
+            ctx.ui.rounded_rect_gradient(
+                [track_x, ty, 3.0 * s, thumb_h],
+                1.5 * s,
+                [1.0, 1.0, 1.0, 0.58],
+                [0.72, 0.84, 1.0, 0.34],
+            );
         }
         if let Some(id) = clicked_item {
             self.activate_item(&id);
@@ -3276,6 +3567,7 @@ impl StudioState {
         // Shrink the whole card uniformly when the glass card is shorter than
         // its content budget (wide-short windows), keeping footer buttons and
         // text inside the rounded glass instead of spilling past the bottom.
+        let compact = ph < 360.0;
         let avail = (ph - 24.0 * base_s).max(1.0);
         let fit = (avail / (329.0 * base_s)).clamp(0.78, 1.0);
         let s = base_s * fit;
@@ -3317,11 +3609,13 @@ impl StudioState {
         let look = self.actors[actor_idx].look;
         let uses_model = self.actors[actor_idx].uses_model;
         let imported_model = self.actors[actor_idx].imported_model;
+        ctx.ui
+            .rounded_rect([ix, cy + 1.0 * s, 2.6 * s, 11.0 * s], 1.3 * s, ACCENT);
         ctx.draw_text(
-            ix,
+            ix + 8.0 * s,
             cy,
-            10.0 * s,
-            EDITOR_ACCENT,
+            10.2 * s,
+            [0.70, 0.90, 1.0, 1.0],
             if has_font {
                 if ambient {
                     "背景氛围 · Scene"
@@ -3332,9 +3626,16 @@ impl StudioState {
                 "CHARACTER EDIT"
             },
         );
-        cy += 15.0 * s;
-        ctx.draw_text_clipped(ix, cy, 15.0 * s, EDITOR_TEXT, &name, [ix, cy, iw, 19.0 * s]);
-        cy += 20.0 * s;
+        cy += 16.0 * s;
+        ctx.draw_text_clipped(
+            ix,
+            cy,
+            16.0 * s,
+            [0.99, 0.995, 1.0, 1.0],
+            &name,
+            [ix, cy, iw, 21.0 * s],
+        );
+        cy += 22.0 * s;
         let kind_label = if ambient {
             "背景氛围"
         } else if imported_model.is_some() {
@@ -3348,16 +3649,21 @@ impl StudioState {
         ctx.draw_text_clipped(
             ix,
             cy,
-            9.5 * s,
-            EDITOR_DIM,
+            10.0 * s,
+            [0.76, 0.83, 0.95, 1.0],
             &format!("{kind_label} · 外观 {look_label} #{asset}"),
-            [ix, cy, iw, 13.0 * s],
+            [ix, cy, iw, 14.0 * s],
         );
-        cy += 15.0 * s;
-        ctx.ui.rect([ix, cy, iw, 1.0], [1.0, 1.0, 1.0, 0.12]);
+        cy += 16.0 * s;
+        ctx.ui.rounded_rect_gradient(
+            [ix, cy, iw, 1.0],
+            0.5,
+            [1.0, 1.0, 1.0, 0.18],
+            [1.0, 1.0, 1.0, 0.02],
+        );
         cy += 8.0 * s;
 
-        let row_h = 26.0 * s;
+        let row_h = (26.0 * s).max(23.0);
         let mut pos_x = self.actors[actor_idx].position_mm[0];
         if ctx.slider_row(
             0x300,
@@ -3450,26 +3756,69 @@ impl StudioState {
                 self.changed_events += 1;
                 self.status = format!("已切换外观 {}", material_name(swatch_asset));
             }
-            ctx.ui.rect(rect, material_color(swatch_asset));
-            ctx.ui.outline(
+            let color = material_color(swatch_asset);
+            let radius = 8.5 * s;
+            let active = current_look == Some(swatch_asset);
+            if active || hovered {
+                ctx.ui.rounded_shadow(
+                    rect,
+                    radius,
+                    5.0 * s,
+                    1.2,
+                    if active {
+                        [0.30, 0.66, 1.0, 0.45]
+                    } else {
+                        [0.0, 0.0, 0.0, 0.30]
+                    },
+                );
+            }
+            ctx.ui.rounded_rect_gradient(
                 rect,
-                if current_look == Some(swatch_asset) {
-                    ACCENT
+                radius,
+                [
+                    (color[0] * 1.22 + 0.12).min(1.0),
+                    (color[1] * 1.22 + 0.12).min(1.0),
+                    (color[2] * 1.22 + 0.12).min(1.0),
+                    1.0,
+                ],
+                [color[0] * 0.66, color[1] * 0.66, color[2] * 0.66, 1.0],
+            );
+            ctx.ui.rounded_rect_gradient(
+                [
+                    rect[0] + 3.0 * s,
+                    rect[1] + 1.6 * s,
+                    (rect[2] - 6.0 * s).max(1.0),
+                    (rect[3] * 0.40).max(1.0),
+                ],
+                radius * 0.5,
+                [1.0, 1.0, 1.0, 0.42],
+                [1.0, 1.0, 1.0, 0.0],
+            );
+            ctx.ui.rounded_outline_gradient(
+                rect,
+                radius,
+                if active { 1.6 * s } else { 1.0 },
+                if active {
+                    [1.0, 1.0, 1.0, 0.95]
                 } else if hovered {
-                    [1.0, 1.0, 1.0, 0.55]
+                    [1.0, 1.0, 1.0, 0.72]
                 } else {
-                    OUTLINE
+                    [1.0, 1.0, 1.0, 0.34]
+                },
+                if active {
+                    [0.72, 0.88, 1.0, 0.65]
+                } else {
+                    [1.0, 1.0, 1.0, 0.10]
                 },
             );
-            if current_look == Some(swatch_asset) {
-                ctx.ui.rect(
-                    [
-                        rect[0] + side * 0.5 - 2.0 * s,
-                        rect[1] + side - 5.0 * s,
-                        4.0 * s,
-                        3.0 * s,
-                    ],
-                    [1.0, 1.0, 1.0, 0.95],
+            if active {
+                let cc = [rect[0] + side * 0.5, rect[1] + side * 0.5];
+                ctx.ui.circle(cc, 6.6 * s, [1.0, 1.0, 1.0, 0.95]);
+                ctx.ui.circle_gradient(
+                    cc,
+                    4.6 * s,
+                    [0.22, 0.62, 1.0, 1.0],
+                    [0.12, 0.42, 0.92, 1.0],
                 );
             }
         }
@@ -3502,7 +3851,7 @@ impl StudioState {
             ctx.draw_text(ix + iw - lw, cy, 9.5 * s, EDITOR_DIM, hint);
         }
         cy += 15.0 * s;
-        let btn_h = 23.0 * s;
+        let btn_h = (23.0 * s).max(19.0);
         let bgap = 4.0 * s;
         let replay_w = (iw - 2.0 * bgap) * 0.40;
         let loop_w = (iw - 2.0 * bgap) * 0.30;
@@ -3549,7 +3898,11 @@ impl StudioState {
             };
 
         // Model + skeletal animation playback (global GPU skin clock).
-        if let Some(stats) = self.actor_model_stats(actor_idx) {
+        // Compact windows skip this secondary block so the footer buttons
+        // never collide with the content above.
+        if compact {
+            // kept free: the bottom sequencer panel owns animation playback
+        } else if let Some(stats) = self.actor_model_stats(actor_idx) {
             let animated = stats.skinned && stats.duration_s > 0.0;
             ctx.draw_text(
                 ix,
@@ -3733,9 +4086,9 @@ impl StudioState {
         }
 
         let foot_h = if self.inline_animation_controls {
-            24.0 * s
+            (24.0 * s).max(19.0)
         } else {
-            22.0 * s
+            (22.0 * s).max(19.0)
         };
         // Keep the footer and help box inside the rounded glass card even on
         // short/narrow windows: content above is clipped to the card, the help
@@ -3771,9 +4124,8 @@ impl StudioState {
         let help_h = (bottom - help_top - 6.0 * s).max(0.0).min(92.0 * s);
         if help_h > 44.0 * s {
             let help = [ix, help_top, iw, help_h];
-            ctx.ui.rect(help, [0.0, 0.0, 0.0, 0.18]);
-            ctx.ui.outline(help, [1.0, 1.0, 1.0, 0.14]);
-            let px = 9.3 * s;
+            ctx.paint_inset(help, 12.0 * s);
+            let px = 9.6 * s;
             let lines: &[&str] = if has_font {
                 &[
                     "一步操作",
@@ -3797,13 +4149,13 @@ impl StudioState {
                     break;
                 }
                 ctx.draw_text_clipped(
-                    help[0] + 7.0 * s,
+                    help[0] + 9.0 * s,
                     h_y,
                     px,
                     if index == 0 {
-                        EDITOR_ACCENT
+                        [0.70, 0.90, 1.0, 1.0]
                     } else {
-                        EDITOR_DIM
+                        [0.80, 0.86, 0.96, 1.0]
                     },
                     line,
                     help,
@@ -3826,34 +4178,47 @@ impl StudioState {
         let pad = 12.0 * s;
         let hx = px + pad;
         let mut y = py + pad;
+        ctx.ui.circle([hx + 4.0 * s, y + 8.5 * s], 3.2 * s, ACCENT);
+        ctx.ui.circle(
+            [hx + 4.0 * s, y + 8.5 * s],
+            6.2 * s,
+            [ACCENT[0], ACCENT[1], ACCENT[2], 0.22],
+        );
         ctx.draw_text_clipped(
-            hx,
+            hx + 14.0 * s,
             y,
-            12.5 * s,
-            EDITOR_TEXT,
+            13.0 * s,
+            [0.98, 0.99, 1.0, 1.0],
             if has_font {
                 "展馆 Exhibits"
             } else {
                 "EXHIBIT HALL"
             },
-            [hx, y, pw - pad * 2.0 - 44.0 * s, 16.0 * s],
+            [hx + 14.0 * s, y, pw - pad * 2.0 - 58.0 * s, 17.0 * s],
         );
         let total = self.hall.items().len();
         let count_label = format!("{total} 件");
-        let cw_count = ctx.measure(&count_label, 8.8 * s);
-        ctx.draw_text_clipped(
-            hx + pw - pad * 2.0 - cw_count - 2.0 * s,
-            y + 3.0 * s,
-            8.8 * s,
-            EDITOR_DIM,
+        let cw_count = ctx.measure(&count_label, 9.0 * s);
+        let count_rect = [
+            hx + pw - pad * 2.0 - cw_count - 12.0 * s,
+            y - 0.5 * s,
+            cw_count + 12.0 * s,
+            17.0 * s,
+        ];
+        ctx.paint_inset(count_rect, 8.5 * s);
+        ctx.draw_text(
+            count_rect[0] + 6.0 * s,
+            count_rect[1] + (count_rect[3] - 9.0 * s * 1.25) * 0.5,
+            9.0 * s,
+            [0.82, 0.90, 1.0, 1.0],
             &count_label,
-            [hx, y, pw - pad * 2.0, 16.0 * s],
         );
-        y += 20.0 * s;
+        y += 21.0 * s;
         // Category chips in a two-column grid.
+        let compact = layout.width < 1000.0;
         let cols = 2usize;
         let gap = 3.0 * s;
-        let chip_h = 18.0 * s;
+        let chip_h = (19.5 * s).max(17.0);
         let cw = (pw - 2.0 * pad - gap) / cols as f32;
         let cat_rows = ExhibitCategory::ALL.len().div_ceil(cols);
         for (index, category) in ExhibitCategory::ALL.iter().enumerate() {
@@ -3876,7 +4241,7 @@ impl StudioState {
                 rect,
                 &label,
                 self.hall.category() == *category,
-                8.4 * s,
+                (9.1 * s).max(9.0),
             ) {
                 self.hall.set_category(*category);
                 self.hall.scroll = 0;
@@ -3890,8 +4255,7 @@ impl StudioState {
             pw - pad,
             (py + ph - pad * 0.5 - y).max(10.0 * s),
         ];
-        ctx.ui.rect(list_rect, [0.0, 0.0, 0.0, 0.14]);
-        ctx.ui.outline(list_rect, [1.0, 1.0, 1.0, 0.08]);
+        ctx.paint_inset(list_rect, 13.0 * s);
         // Filter visible hall items by the global search box.
         let query = self.search_query.trim().to_lowercase();
         let items: Vec<crate::exhibit::ExhibitItem> = self
@@ -3909,7 +4273,7 @@ impl StudioState {
             })
             .cloned()
             .collect();
-        let row_h = 30.0 * s;
+        let row_h = (30.0 * s).max(33.0);
         let visible_rows = ((list_rect[3] / (row_h + 2.0 * s)).floor() as usize).max(1);
         if self.hall.scroll >= items.len() {
             self.hall.scroll = items.len().saturating_sub(1);
@@ -3928,9 +4292,9 @@ impl StudioState {
             .take(visible_rows)
         {
             let rect = [
-                list_rect[0] + 2.0 * s,
-                list_rect[1] + 2.0 * s + (row - self.hall.scroll) as f32 * (row_h + 2.0 * s),
-                list_rect[2] - 4.0 * s,
+                list_rect[0] + 4.0 * s,
+                list_rect[1] + 4.0 * s + (row - self.hall.scroll) as f32 * (row_h + 2.0 * s),
+                list_rect[2] - 8.0 * s,
                 row_h,
             ];
             let selected = item.id == self.hall.selected_id();
@@ -3944,23 +4308,57 @@ impl StudioState {
             let fav_hover = hovered && rect_contains(fav_rect, ctx.pointer);
             let row_clicked = ctx.try_press(0x2500 + row as u32, hovered && !fav_hover);
             let fav_clicked = ctx.try_press(0x2700 + row as u32, fav_hover);
+            let row_radius = 9.0 * s;
             if selected {
-                ctx.ui.rect(rect, ACCENT_FILL);
-                ctx.ui.outline(rect, ACCENT);
+                ctx.ui
+                    .rounded_shadow(rect, row_radius, 5.0 * s, 1.2, [0.22, 0.58, 1.0, 0.30]);
+                ctx.ui.rounded_rect_gradient(
+                    rect,
+                    row_radius,
+                    [0.045, 0.26, 1.0, 0.62],
+                    [0.008, 0.085, 0.74, 0.42],
+                );
+                ctx.ui.rounded_outline_gradient(
+                    rect,
+                    row_radius,
+                    1.0,
+                    [0.62, 0.84, 1.0, 0.80],
+                    [0.10, 0.34, 1.0, 0.32],
+                );
             } else if hovered {
-                ctx.ui.rect(rect, SURFACE_HOVER);
-                ctx.ui.outline(rect, OUTLINE);
-            } else {
-                ctx.ui.rect(rect, [1.0, 1.0, 1.0, 0.035]);
+                ctx.ui.rounded_rect_gradient(
+                    rect,
+                    row_radius,
+                    [1.0, 1.0, 1.0, 0.16],
+                    [1.0, 1.0, 1.0, 0.05],
+                );
+                ctx.ui.rounded_outline_gradient(
+                    rect,
+                    row_radius,
+                    1.0,
+                    [1.0, 1.0, 1.0, 0.34],
+                    [1.0, 1.0, 1.0, 0.08],
+                );
             }
             let swatch = [
-                rect[0] + 4.0 * s,
-                rect[1] + (rect[3] - 20.0 * s) * 0.5,
-                20.0 * s,
-                20.0 * s,
+                rect[0] + 5.0 * s,
+                rect[1] + (rect[3] - 21.0 * s) * 0.5,
+                21.0 * s,
+                21.0 * s,
             ];
-            ctx.ui.rect(swatch, [0.0, 0.0, 0.0, 0.35]);
-            ctx.ui.outline(swatch, [1.0, 1.0, 1.0, 0.18]);
+            ctx.ui.rounded_rect_gradient(
+                swatch,
+                6.5 * s,
+                [0.10, 0.14, 0.24, 0.72],
+                [0.03, 0.05, 0.10, 0.66],
+            );
+            ctx.ui.rounded_outline_gradient(
+                swatch,
+                6.5 * s,
+                1.0,
+                [1.0, 1.0, 1.0, 0.42],
+                [1.0, 1.0, 1.0, 0.10],
+            );
             match &item.kind {
                 ExhibitKind::Icon(icon) => draw_icon_shapes(
                     ctx,
@@ -3977,23 +4375,33 @@ impl StudioState {
                 ),
                 ExhibitKind::Material(preset) => {
                     let (body, glow) = preset_palette(*preset);
-                    ctx.ui.rect(
+                    let well = [
+                        swatch[0] + 2.5 * s,
+                        swatch[1] + 2.5 * s,
+                        swatch[2] - 5.0 * s,
+                        swatch[3] - 5.0 * s,
+                    ];
+                    ctx.ui.rounded_rect_gradient(
+                        well,
+                        4.5 * s,
                         [
-                            swatch[0] + 2.0 * s,
-                            swatch[1] + 2.0 * s,
-                            swatch[2] - 4.0 * s,
-                            swatch[3] - 4.0 * s,
+                            (body[0] * 1.25 + glow[0] * 0.25).min(1.0),
+                            (body[1] * 1.25 + glow[1] * 0.25).min(1.0),
+                            (body[2] * 1.25 + glow[2] * 0.25).min(1.0),
+                            1.0,
                         ],
-                        [body[0], body[1], body[2], 0.78],
+                        [body[0] * 0.62, body[1] * 0.62, body[2] * 0.72, 1.0],
                     );
-                    ctx.ui.rect(
+                    ctx.ui.rounded_rect_gradient(
                         [
-                            swatch[0] + 4.0 * s,
-                            swatch[1] + 3.0 * s,
-                            (swatch[2] - 8.0 * s) * 0.7,
-                            2.0 * s,
+                            well[0] + 1.5 * s,
+                            well[1] + 1.2 * s,
+                            well[2] - 3.0 * s,
+                            well[3] * 0.42,
                         ],
-                        [glow[0], glow[1], glow[2], 0.9],
+                        2.4 * s,
+                        [glow[0], glow[1], glow[2], 0.80],
+                        [glow[0], glow[1], glow[2], 0.0],
                     );
                 }
                 ExhibitKind::Motion(_) => {
@@ -4001,62 +4409,80 @@ impl StudioState {
                     for bar in 0..4 {
                         let t = bar as f32 / 3.0;
                         let hgt = (4.0 + (t * 3.0).sin().abs() * 9.0) * s;
-                        ctx.ui.rect(
+                        ctx.ui.rounded_rect(
                             [
                                 swatch[0] + (4.0 + bar as f32 * 3.2) * s,
                                 baseline - hgt,
-                                2.0 * s,
+                                2.2 * s,
                                 hgt,
                             ],
-                            [ACCENT[0], ACCENT[1], ACCENT[2], 0.9],
+                            1.1 * s,
+                            [0.64, 0.90, 1.0, 0.95],
                         );
                     }
                 }
                 ExhibitKind::Model(_) => {
-                    let dot = 5.0 * s;
                     for (dx, dy, color) in [
-                        (4.0, 4.0, [0.45, 0.78, 1.0, 1.0]),
-                        (11.0, 8.0, [1.0, 0.80, 0.42, 1.0]),
-                        (6.0, 12.0, [0.65, 0.95, 0.72, 1.0]),
+                        (7.0, 7.0, [0.45, 0.78, 1.0, 1.0]),
+                        (14.0, 11.0, [1.0, 0.80, 0.42, 1.0]),
+                        (8.5, 15.0, [0.65, 0.95, 0.72, 1.0]),
                     ] {
+                        let center = [swatch[0] + dx * s, swatch[1] + dy * s];
                         ctx.ui
-                            .rect([swatch[0] + dx * s, swatch[1] + dy * s, dot, dot], color);
+                            .circle(center, 4.4 * s, [color[0], color[1], color[2], 0.24]);
+                        ctx.ui.circle_gradient(
+                            center,
+                            2.9 * s,
+                            [
+                                (color[0] + 0.22).min(1.0),
+                                (color[1] + 0.22).min(1.0),
+                                (color[2] + 0.22).min(1.0),
+                                1.0,
+                            ],
+                            color,
+                        );
                     }
                 }
                 ExhibitKind::Image { .. } => {
-                    ctx.ui.rect(
-                        [
-                            swatch[0] + 4.0 * s,
-                            swatch[1] + 4.0 * s,
-                            swatch[2] - 8.0 * s,
-                            swatch[3] - 8.0 * s,
-                        ],
-                        [0.28, 0.34, 0.44, 0.9],
+                    let pic = [
+                        swatch[0] + 3.5 * s,
+                        swatch[1] + 3.5 * s,
+                        swatch[2] - 7.0 * s,
+                        swatch[3] - 7.0 * s,
+                    ];
+                    ctx.ui.rounded_rect_gradient(
+                        pic,
+                        3.5 * s,
+                        [0.32, 0.56, 0.88, 0.95],
+                        [0.24, 0.30, 0.62, 0.95],
                     );
-                    ctx.ui.rect(
-                        [swatch[0] + 6.0 * s, swatch[1] + 6.0 * s, 4.0 * s, 4.0 * s],
-                        [0.96, 0.98, 1.0, 0.85],
+                    ctx.ui.circle(
+                        [pic[0] + pic[2] * 0.72, pic[1] + pic[3] * 0.30],
+                        2.1 * s,
+                        [1.0, 0.92, 0.70, 0.96],
+                    );
+                    ctx.ui.triangle(
+                        [pic[0] + 1.5 * s, pic[1] + pic[3] - 1.0 * s],
+                        [pic[0] + pic[2] * 0.48, pic[1] + pic[3] * 0.46],
+                        [pic[0] + pic[2] * 0.80, pic[1] + pic[3] - 1.0 * s],
+                        [0.82, 0.94, 1.0, 0.82],
                     );
                 }
                 ExhibitKind::Component(_) => {
-                    ctx.ui.rect(
-                        [
-                            swatch[0] + 3.0 * s,
-                            swatch[1] + 7.0 * s,
-                            swatch[2] - 6.0 * s,
-                            6.0 * s,
-                        ],
-                        [ACCENT[0], ACCENT[1], ACCENT[2], 0.42],
+                    let pill = [
+                        swatch[0] + 3.5 * s,
+                        swatch[1] + 7.0 * s,
+                        swatch[2] - 7.0 * s,
+                        7.0 * s,
+                    ];
+                    ctx.ui.rounded_rect_gradient(
+                        pill,
+                        3.5 * s,
+                        [0.44, 0.78, 1.0, 0.75],
+                        [0.18, 0.46, 0.95, 0.62],
                     );
-                    ctx.ui.outline(
-                        [
-                            swatch[0] + 3.0 * s,
-                            swatch[1] + 7.0 * s,
-                            swatch[2] - 6.0 * s,
-                            6.0 * s,
-                        ],
-                        ACCENT,
-                    );
+                    ctx.ui
+                        .rounded_outline(pill, 3.5 * s, 1.0, [0.80, 0.94, 1.0, 0.85]);
                 }
                 ExhibitKind::Audio(clip) => {
                     let peaks = clip.peaks();
@@ -4067,14 +4493,15 @@ impl StudioState {
                             ((u * peaks.len() as f32) as usize).min(peaks.len().saturating_sub(1));
                         let amp = peaks.get(idx).copied().unwrap_or(0.35).clamp(0.15, 1.0);
                         let hgt = amp * (swatch[3] - 6.0 * s);
-                        ctx.ui.rect(
+                        ctx.ui.rounded_rect(
                             [
-                                swatch[0] + 3.0 * s + bar as f32 * 2.0 * s,
+                                swatch[0] + 3.2 * s + bar as f32 * 2.0 * s,
                                 swatch[1] + (swatch[3] - hgt) * 0.5,
-                                1.3 * s,
+                                1.6 * s,
                                 hgt,
                             ],
-                            [0.62, 0.96, 0.86, 0.85],
+                            0.8 * s,
+                            [0.66, 0.98, 0.88, 0.92],
                         );
                     }
                 }
@@ -4095,37 +4522,29 @@ impl StudioState {
                         ],
                     ];
                     for (index, frame) in frames.into_iter().enumerate() {
-                        ctx.ui.rect(
+                        ctx.ui.rounded_rect_gradient(
                             frame,
+                            2.8 * s,
                             if index == 0 {
-                                [0.24, 0.56, 0.86, 0.85]
+                                [0.34, 0.68, 0.98, 0.95]
                             } else {
-                                [0.62, 0.42, 0.92, 0.85]
+                                [0.68, 0.50, 0.96, 0.95]
+                            },
+                            if index == 0 {
+                                [0.16, 0.42, 0.82, 0.95]
+                            } else {
+                                [0.42, 0.28, 0.78, 0.95]
                             },
                         );
                     }
-                    let cx = swatch[0] + 13.5 * s;
+                    let cx = swatch[0] + 14.0 * s;
                     let cy = swatch[1] + swatch[3] * 0.5;
-                    draw_rect_line(
-                        ctx,
-                        [cx - 2.5 * s, cy - 3.0 * s],
-                        [cx + 3.0 * s, cy],
-                        1.8 * s,
-                        [1.0, 1.0, 1.0, 0.96],
-                    );
-                    draw_rect_line(
-                        ctx,
-                        [cx + 3.0 * s, cy],
-                        [cx - 2.5 * s, cy + 3.0 * s],
-                        1.8 * s,
-                        [1.0, 1.0, 1.0, 0.96],
-                    );
-                    draw_rect_line(
-                        ctx,
-                        [cx - 2.5 * s, cy + 3.0 * s],
-                        [cx - 2.5 * s, cy - 3.0 * s],
-                        1.8 * s,
-                        [1.0, 1.0, 1.0, 0.96],
+                    ctx.ui.circle([cx, cy], 5.2 * s, [0.0, 0.0, 0.0, 0.35]);
+                    ctx.ui.triangle(
+                        [cx - 2.4 * s, cy - 3.2 * s],
+                        [cx + 3.2 * s, cy],
+                        [cx - 2.4 * s, cy + 3.2 * s],
+                        [1.0, 1.0, 1.0, 0.98],
                     );
                 }
             }
@@ -4135,25 +4554,42 @@ impl StudioState {
                 (rect[2] - 52.0 * s).max(10.0 * s),
                 rect[3],
             ];
+            let hname_px = (10.0 * s).max(9.5);
+            let hsub_px = (8.1 * s).max(9.0);
+            let hname = crate::studio_ui::ellipsize(ctx, &item.name_cn, hname_px, text_clip[2]);
+            let sub_raw = if compact {
+                item.subtitle_cn
+                    .split(" · ")
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            } else {
+                item.subtitle_cn.clone()
+            };
+            let hsub = crate::studio_ui::ellipsize(ctx, &sub_raw, hsub_px, text_clip[2]);
             ctx.draw_text_clipped(
                 text_clip[0],
-                rect[1] + 2.5 * s,
-                9.4 * s,
-                if selected || hovered { TEXT } else { TEXT_DIM },
-                &item.name_cn,
-                [text_clip[0], text_clip[1], text_clip[2], 14.0 * s],
+                rect[1] + 2.0 * s,
+                hname_px,
+                if selected || hovered {
+                    [1.0, 1.0, 1.0, 1.0]
+                } else {
+                    [0.92, 0.95, 1.0, 1.0]
+                },
+                &hname,
+                [text_clip[0], text_clip[1], text_clip[2], 14.5 * s.max(0.95)],
             );
             ctx.draw_text_clipped(
                 text_clip[0],
                 rect[1] + 15.0 * s,
-                7.6 * s,
-                TEXT_DIM,
-                &item.subtitle_cn,
+                hsub_px,
+                [0.72, 0.80, 0.93, 1.0],
+                &hsub,
                 [
                     text_clip[0],
-                    text_clip[1] + 13.0 * s,
+                    text_clip[1] + 13.5 * s,
                     text_clip[2],
-                    12.0 * s,
+                    12.5 * s.max(0.95),
                 ],
             );
             let fav = self.hall.is_favorite(&item.id);
@@ -4164,11 +4600,15 @@ impl StudioState {
             } else {
                 "+"
             };
-            let fw = ctx.measure(fav_glyph, 10.5 * s);
+            if fav_hover {
+                ctx.ui
+                    .rounded_rect(fav_rect, 7.0 * s, [1.0, 1.0, 1.0, 0.16]);
+            }
+            let fw = ctx.measure(fav_glyph, 11.5 * s);
             ctx.draw_text(
                 fav_rect[0] + (fav_rect[2] - fw) * 0.5,
-                fav_rect[1] + (fav_rect[3] - 10.5 * s * 1.25) * 0.5,
-                10.5 * s,
+                fav_rect[1] + (fav_rect[3] - 11.5 * s * 1.25) * 0.5,
+                11.5 * s,
                 if fav {
                     [1.0, 0.82, 0.32, 1.0]
                 } else if fav_hover {
@@ -4185,6 +4625,21 @@ impl StudioState {
             }
         }
         ctx.ui.pop_clip();
+        if items.len() > visible_rows {
+            let fade_h = 22.0 * s;
+            let fade = [
+                list_rect[0] + 3.0 * s,
+                list_rect[1] + list_rect[3] - fade_h,
+                list_rect[2] - 6.0 * s,
+                fade_h,
+            ];
+            ctx.ui.rounded_rect_gradient(
+                fade,
+                4.0 * s,
+                [0.010, 0.016, 0.040, 0.0],
+                [0.006, 0.010, 0.026, 0.62],
+            );
+        }
         if let Some(id) = favorite_update {
             self.hall.toggle_favorite(&id);
             let fav = self.hall.is_favorite(&id);
@@ -4211,14 +4666,15 @@ impl StudioState {
             let track_h = list_rect[3] - 6.0 * s;
             let thumb_h = (track_h * visible_rows as f32 / items.len() as f32).max(14.0 * s);
             let offset = track_h * self.hall.scroll as f32 / items.len() as f32;
-            ctx.ui.rect(
+            ctx.ui.rounded_rect(
                 [
-                    list_rect[0] + list_rect[2] - 3.0 * s,
-                    list_rect[1] + 3.0 * s + offset,
-                    2.0 * s,
+                    list_rect[0] + list_rect[2] - 4.5 * s,
+                    list_rect[1] + 4.0 * s + offset,
+                    3.0 * s,
                     thumb_h,
                 ],
-                [1.0, 1.0, 1.0, 0.30],
+                1.5 * s,
+                [1.0, 1.0, 1.0, 0.36],
             );
         }
     }
@@ -4260,13 +4716,13 @@ impl StudioState {
         } else {
             "+"
         };
-        let fav_btn = [inner[0] + inner[2] - 24.0 * s, cy, 24.0 * s, 20.0 * s];
+        let fav_btn = [inner[0] + inner[2] - 28.0 * s, cy, 28.0 * s, 22.0 * s];
         if ctx.button(
             0x2800,
             fav_btn,
             fav_label,
             self.hall.is_favorite(&item.id),
-            10.5 * s,
+            11.5 * s,
         ) {
             self.hall.toggle_favorite(&item.id);
             let fav = self.hall.is_favorite(&item.id);
@@ -4278,32 +4734,32 @@ impl StudioState {
         }
         ctx.draw_text_clipped(
             inner[0],
-            cy + 1.0 * s,
-            13.0 * s,
-            EDITOR_TEXT,
+            cy - 1.0 * s,
+            16.0 * s,
+            [0.99, 0.995, 1.0, 1.0],
             &item.name_cn,
-            [inner[0], cy, inner[2] - 28.0 * s, 17.0 * s],
+            [inner[0], cy - 2.0 * s, inner[2] - 32.0 * s, 22.0 * s],
         );
-        cy += 18.0 * s;
+        cy += 22.0 * s;
         ctx.draw_text_clipped(
             inner[0],
             cy,
-            8.8 * s,
-            EDITOR_DIM,
+            9.8 * s,
+            [0.72, 0.80, 0.94, 1.0],
             &item.name_en,
-            [inner[0], cy, inner[2], 12.0 * s],
+            [inner[0], cy, inner[2], 14.0 * s],
         );
-        cy += 12.5 * s;
+        cy += 14.5 * s;
         let subtitle = format!("{} · {}", item.category.label_cn(), item.subtitle_cn);
         ctx.draw_text_clipped(
             inner[0],
             cy,
-            8.4 * s,
-            EDITOR_ACCENT,
+            10.6 * s,
+            [0.62, 0.86, 1.0, 1.0],
             &subtitle,
-            [inner[0], cy, inner[2], 12.0 * s],
+            [inner[0], cy, inner[2], 14.0 * s],
         );
-        cy += 13.0 * s;
+        cy += 15.5 * s;
         let tags = item
             .tags
             .iter()
@@ -4314,12 +4770,12 @@ impl StudioState {
         ctx.draw_text_clipped(
             inner[0],
             cy,
-            7.8 * s,
-            EDITOR_DIM,
+            9.8 * s,
+            [0.72, 0.79, 0.92, 1.0],
             &tags,
-            [inner[0], cy, inner[2], 11.0 * s],
+            [inner[0], cy, inner[2], 12.5 * s],
         );
-        cy += 13.0 * s;
+        cy += 15.0 * s;
         // Wrapped description.
         let desc = if has_font {
             item.desc_cn.clone()
@@ -4333,22 +4789,26 @@ impl StudioState {
         } else {
             2
         };
-        let lines = wrap_text(ctx, &desc, 8.6 * s, inner[2], max_lines);
+        let lines = wrap_text(ctx, &desc, 9.8 * s, inner[2], max_lines);
         for line in &lines {
             ctx.draw_text_clipped(
                 inner[0],
                 cy,
-                8.6 * s,
-                TEXT_DIM,
+                9.8 * s,
+                [0.86, 0.90, 0.98, 1.0],
                 line,
-                [inner[0], cy, inner[2], 12.0 * s],
+                [inner[0], cy, inner[2], 14.0 * s],
             );
-            cy += 11.2 * s;
+            cy += 13.4 * s;
         }
         cy += 4.0 * s;
-        ctx.ui
-            .rect([inner[0], cy, inner[2], 1.0], [1.0, 1.0, 1.0, 0.12]);
-        cy += 6.0 * s;
+        ctx.ui.rounded_rect_gradient(
+            [inner[0], cy, inner[2], 1.0],
+            0.5,
+            [1.0, 1.0, 1.0, 0.20],
+            [1.0, 1.0, 1.0, 0.03],
+        );
+        cy += 9.2 * s;
         // Primary action button (toggles audio playback for audio exhibits).
         let action_label = if has_font {
             match &item.kind {
@@ -4363,9 +4823,9 @@ impl StudioState {
                 other => other.action_label_en(),
             }
         };
-        let action_rect = [inner[0], cy, inner[2], 24.0 * s];
+        let action_rect = [inner[0], cy, inner[2], 28.0 * s];
         let action_active = matches!(item.kind, ExhibitKind::Audio(_)) && self.hall.audio_playing();
-        if ctx.button(0x2810, action_rect, action_label, action_active, 9.6 * s) {
+        if ctx.button(0x2810, action_rect, action_label, action_active, 10.8 * s) {
             match &item.kind {
                 ExhibitKind::Material(preset) => self.apply_glass_preset(*preset),
                 ExhibitKind::Image { asset_id, .. } => {
@@ -4401,13 +4861,13 @@ impl StudioState {
                 }
             }
         }
-        cy += 30.0 * s;
+        cy += 35.0 * s;
         match &item.kind {
             ExhibitKind::Icon(_) => {
                 ctx.draw_text_clipped(
                     inner[0],
                     cy,
-                    9.2 * s,
+                    10.2 * s,
                     EDITOR_DIM,
                     if has_font {
                         "图标实验室 Icon Lab"
@@ -4428,7 +4888,7 @@ impl StudioState {
                     ctx.draw_text_clipped(
                         inner[0],
                         y + 4.0 * s,
-                        8.8 * s,
+                        9.8 * s,
                         TEXT_DIM,
                         label,
                         [inner[0], y, inner[2] - 92.0 * s, 18.0 * s],
@@ -4437,13 +4897,12 @@ impl StudioState {
                     let val = [inner[0] + inner[2] - 66.0 * s, y, 40.0 * s, 19.0 * s];
                     let plus = [inner[0] + inner[2] - 24.0 * s, y, 24.0 * s, 19.0 * s];
                     let m = ctx.button(minus_id, minus, "-", false, 10.0 * s);
-                    ctx.ui.rect(val, [0.0, 0.0, 0.0, 0.30]);
-                    ctx.ui.outline(val, OUTLINE);
-                    let vw = ctx.measure(value, 8.8 * s);
+                    ctx.paint_inset(val, 6.0 * s);
+                    let vw = ctx.measure(value, 9.8 * s);
                     ctx.draw_text_clipped(
                         val[0] + (val[2] - vw).max(0.0) * 0.5,
-                        y + (19.0 * s - 8.8 * s * 1.25) * 0.5,
-                        8.8 * s,
+                        y + (19.0 * s - 9.8 * s * 1.25) * 0.5,
+                        9.8 * s,
                         EDITOR_TEXT,
                         value,
                         val,
@@ -4504,7 +4963,7 @@ impl StudioState {
                     [inner[0], cy, half, 20.0 * s],
                     fill_label,
                     self.hall.icon_lab.filled,
-                    8.8 * s,
+                    9.8 * s,
                 ) {
                     self.hall.icon_lab.toggle_filled();
                     self.status = format!(
@@ -4521,7 +4980,7 @@ impl StudioState {
                     [inner[0] + half + 3.0 * s, cy, half, 20.0 * s],
                     if has_font { "重置" } else { "RESET" },
                     false,
-                    8.8 * s,
+                    9.8 * s,
                 ) {
                     self.hall.icon_lab = crate::exhibit::IconLab::default();
                     self.status = "图标实验室已重置".to_owned();
@@ -4530,7 +4989,7 @@ impl StudioState {
                 ctx.draw_text_clipped(
                     inner[0],
                     cy,
-                    8.2 * s,
+                    9.3 * s,
                     EDITOR_DIM,
                     if has_font {
                         "24×24 网格 · 光学居中 · 自有矢量"
@@ -4544,7 +5003,7 @@ impl StudioState {
                 ctx.draw_text_clipped(
                     inner[0],
                     cy,
-                    9.0 * s,
+                    10.0 * s,
                     EDITOR_DIM,
                     if has_font {
                         "状态矩阵 · 点击切换高亮状态"
@@ -4577,7 +5036,7 @@ impl StudioState {
                         rect,
                         label,
                         *state == self.hall.component_state,
-                        8.2 * s,
+                        9.3 * s,
                     ) {
                         self.hall.component_state = *state;
                         self.status = format!(
@@ -4594,11 +5053,11 @@ impl StudioState {
                     self.hall.component_state.label_cn(),
                     self.hall.component_state.description_cn()
                 );
-                for line in wrap_text(ctx, &note, 8.4 * s, inner[2], 2) {
+                for line in wrap_text(ctx, &note, 9.4 * s, inner[2], 2) {
                     ctx.draw_text_clipped(
                         inner[0],
                         cy,
-                        8.4 * s,
+                        9.4 * s,
                         TEXT_DIM,
                         &line,
                         [inner[0], cy, inner[2], 11.0 * s],
@@ -4608,7 +5067,7 @@ impl StudioState {
                 ctx.draw_text_clipped(
                     inner[0],
                     cy + 2.0 * s,
-                    8.0 * s,
+                    9.2 * s,
                     EDITOR_DIM,
                     &format!("{} · {}", component.label_en(), component.id()),
                     [inner[0], cy, inner[2], 10.0 * s],
@@ -4618,7 +5077,7 @@ impl StudioState {
                 ctx.draw_text_clipped(
                     inner[0],
                     cy,
-                    9.0 * s,
+                    10.0 * s,
                     EDITOR_DIM,
                     if has_font {
                         "音频展品 · 触发与空间模拟"
@@ -4645,7 +5104,7 @@ impl StudioState {
                     [inner[0], cy, half, 20.0 * s],
                     loop_label,
                     self.hall.audio_loop_enabled(),
-                    8.6 * s,
+                    9.6 * s,
                 ) {
                     self.hall.audio_toggle_loop();
                     self.status = self.hall.status.clone();
@@ -4666,7 +5125,7 @@ impl StudioState {
                     [inner[0] + half + 3.0 * s, cy, half, 20.0 * s],
                     spatial_label,
                     self.hall.audio_spatial_enabled(),
-                    8.6 * s,
+                    9.6 * s,
                 ) {
                     self.hall.audio_toggle_spatial();
                     self.status = self.hall.status.clone();
@@ -4685,7 +5144,7 @@ impl StudioState {
                 ctx.draw_text_clipped(
                     inner[0],
                     cy,
-                    8.4 * s,
+                    9.4 * s,
                     TEXT_DIM,
                     &info,
                     [inner[0], cy, inner[2], 11.0 * s],
@@ -4700,25 +5159,44 @@ impl StudioState {
                 ctx.draw_text_clipped(
                     inner[0],
                     cy,
-                    8.4 * s,
+                    9.4 * s,
                     TEXT_DIM,
                     &stats,
                     [inner[0], cy, inner[2], 11.0 * s],
                 );
                 cy += 13.0 * s;
                 // Peak meter.
-                let meter = [inner[0], cy, inner[2], 6.0 * s];
-                ctx.ui.rect(meter, [0.0, 0.0, 0.0, 0.40]);
+                let meter = [inner[0], cy, inner[2], 7.0 * s];
+                ctx.ui.rounded_rect(meter, 3.5 * s, [0.0, 0.0, 0.0, 0.38]);
+                ctx.ui.rounded_outline_gradient(
+                    meter,
+                    3.5 * s,
+                    1.0,
+                    [0.0, 0.0, 0.0, 0.45],
+                    [1.0, 1.0, 1.0, 0.20],
+                );
                 let peak = self.hall.audio_peak().clamp(0.0, 1.0);
-                let color = if peak > 0.85 {
-                    [1.0, 0.46, 0.40, 0.95]
+                let (c_top, c_bottom) = if peak > 0.85 {
+                    ([1.0, 0.62, 0.52, 1.0], [1.0, 0.36, 0.34, 1.0])
                 } else {
-                    [0.50, 0.92, 0.78, 0.95]
+                    ([0.62, 1.0, 0.90, 1.0], [0.30, 0.80, 0.70, 1.0])
                 };
-                ctx.ui
-                    .rect([meter[0], meter[1], meter[2] * peak, meter[3]], color);
-                ctx.ui.outline(meter, [1.0, 1.0, 1.0, 0.18]);
-                cy += 12.0 * s;
+                if peak > 0.01 {
+                    ctx.ui.push_clip(meter);
+                    ctx.ui.rounded_rect_gradient(
+                        [
+                            meter[0],
+                            meter[1],
+                            (meter[2] * peak).max(meter[3]),
+                            meter[3],
+                        ],
+                        3.5 * s,
+                        c_top,
+                        c_bottom,
+                    );
+                    ctx.ui.pop_clip();
+                }
+                cy += 14.0 * s;
                 let pan = if self.hall.audio_spatial_enabled() {
                     (self.hall.audio_progress() * std::f32::consts::TAU).sin() * 0.75
                 } else {
@@ -4732,7 +5210,7 @@ impl StudioState {
                 ctx.draw_text_clipped(
                     inner[0],
                     cy,
-                    8.2 * s,
+                    9.3 * s,
                     EDITOR_DIM,
                     &pan_label,
                     [inner[0], cy, inner[2], 11.0 * s],
@@ -4752,7 +5230,7 @@ impl StudioState {
                 ctx.draw_text_clipped(
                     inner[0],
                     cy,
-                    9.0 * s,
+                    10.0 * s,
                     EDITOR_DIM,
                     if has_font {
                         "视频展品 · 播放 / 逐帧 / 循环"
@@ -4776,7 +5254,7 @@ impl StudioState {
                     [inner[0], cy, half, 20.0 * s],
                     play_label,
                     playing,
-                    8.8 * s,
+                    9.8 * s,
                 ) {
                     self.hall.video_toggle_play();
                     self.status = self.hall.status.clone();
@@ -4797,7 +5275,7 @@ impl StudioState {
                     [inner[0] + half + 3.0 * s, cy, half, 20.0 * s],
                     loop_label,
                     self.hall.video_loop_enabled(),
-                    8.8 * s,
+                    9.8 * s,
                 ) {
                     self.hall.video_toggle_loop();
                     self.status = self.hall.status.clone();
@@ -4813,7 +5291,7 @@ impl StudioState {
                     [inner[0], cy, half, 19.0 * s],
                     if has_font { "上一帧" } else { "PREV FRAME" },
                     false,
-                    8.6 * s,
+                    9.6 * s,
                 ) {
                     let next = current_frame.saturating_sub(1);
                     self.hall.video_seek(next as f32 / last_frame as f32);
@@ -4824,31 +5302,36 @@ impl StudioState {
                     [inner[0] + half + 3.0 * s, cy, half, 19.0 * s],
                     if has_font { "下一帧" } else { "NEXT FRAME" },
                     false,
-                    8.6 * s,
+                    9.6 * s,
                 ) {
                     let next = (current_frame + 1).min(frame_count - 1);
                     self.hall.video_seek(next as f32 / last_frame as f32);
                     self.status = format!("视频帧 {}/{}", next + 1, frame_count);
                 }
-                cy += 24.0 * s;
+                cy += 16.0 * s;
                 // Progress / frame scrub bar.
-                let bar = [inner[0], cy, inner[2], 8.0 * s];
-                ctx.ui.rect(bar, [0.0, 0.0, 0.0, 0.42]);
+                let bar = [inner[0], cy, inner[2], 6.0 * s];
+                ctx.paint_capsule_track(bar, false);
                 let progress = self.hall.video_progress().clamp(0.0, 1.0);
-                ctx.ui
-                    .rect([bar[0], bar[1], bar[2] * progress, bar[3]], ACCENT_FILL);
-                ctx.ui.outline(bar, [1.0, 1.0, 1.0, 0.18]);
-                let head_x = bar[0] + bar[2] * progress;
-                ctx.ui.rect(
-                    [
-                        head_x - 1.0 * s,
-                        bar[1] - 2.0 * s,
-                        2.0 * s,
-                        bar[3] + 4.0 * s,
-                    ],
-                    ACCENT,
+                if progress > 0.005 {
+                    ctx.ui.push_clip(bar);
+                    ctx.ui.rounded_rect_gradient(
+                        [bar[0], bar[1], (bar[2] * progress).max(bar[3]), bar[3]],
+                        3.0 * s,
+                        [0.58, 0.88, 1.0, 1.0],
+                        [0.20, 0.54, 1.0, 1.0],
+                    );
+                    ctx.ui.pop_clip();
+                }
+                let head_x =
+                    (bar[0] + bar[2] * progress).clamp(bar[0] + 4.0 * s, bar[0] + bar[2] - 4.0 * s);
+                ctx.ui.circle_gradient(
+                    [head_x, bar[1] + 3.0 * s],
+                    6.0 * s,
+                    [1.0; 4],
+                    [0.82, 0.88, 0.97, 1.0],
                 );
-                cy += 14.0 * s;
+                cy += 17.0 * s;
                 for line in [
                     asset_id.to_string(),
                     format!(
@@ -4872,7 +5355,7 @@ impl StudioState {
                     ctx.draw_text_clipped(
                         inner[0],
                         cy,
-                        8.3 * s,
+                        9.4 * s,
                         TEXT_DIM,
                         &line,
                         [inner[0], cy, inner[2], 11.0 * s],
@@ -4884,7 +5367,7 @@ impl StudioState {
                 ctx.draw_text_clipped(
                     inner[0],
                     cy,
-                    9.0 * s,
+                    10.0 * s,
                     EDITOR_DIM,
                     if has_font {
                         "动效展品 · 播放 / 循环 / 倍率"
@@ -4900,7 +5383,7 @@ impl StudioState {
                     [inner[0], cy, half, 20.0 * s],
                     if has_font { "重播" } else { "REPLAY" },
                     false,
-                    8.8 * s,
+                    9.8 * s,
                 ) {
                     self.hall.motion.trigger();
                     self.status = format!("播放动效 · {}", self.hall.motion.preset().label());
@@ -4922,7 +5405,7 @@ impl StudioState {
                     [inner[0] + half + 3.0 * s, cy, half, 20.0 * s],
                     loop_label,
                     loop_on,
-                    8.8 * s,
+                    9.8 * s,
                 ) {
                     self.hall.motion.set_loop(!loop_on);
                     self.status = format!("动效循环: {}", if !loop_on { "开" } else { "关" });
@@ -4942,7 +5425,7 @@ impl StudioState {
                         ],
                         &label,
                         (speed_now - speed).abs() < 0.01,
-                        8.6 * s,
+                        9.6 * s,
                     ) {
                         self.hall.motion.set_speed(speed);
                         self.status = format!("动效倍率 {speed:.1}x");
@@ -4960,7 +5443,7 @@ impl StudioState {
                 ctx.draw_text_clipped(
                     inner[0],
                     cy,
-                    8.4 * s,
+                    9.4 * s,
                     TEXT_DIM,
                     &info,
                     [inner[0], cy, inner[2], 11.0 * s],
@@ -4971,7 +5454,7 @@ impl StudioState {
                 ctx.draw_text_clipped(
                     inner[0],
                     cy,
-                    8.2 * s,
+                    9.3 * s,
                     EDITOR_DIM,
                     &tuning,
                     [inner[0], cy, inner[2], 11.0 * s],
@@ -4982,7 +5465,7 @@ impl StudioState {
                 ctx.draw_text_clipped(
                     inner[0],
                     cy,
-                    9.0 * s,
+                    10.0 * s,
                     EDITOR_DIM,
                     if has_font {
                         "玻璃材质参数"
@@ -5014,7 +5497,7 @@ impl StudioState {
                     ctx.draw_text_clipped(
                         inner[0],
                         cy,
-                        8.4 * s,
+                        9.4 * s,
                         TEXT_DIM,
                         row,
                         [inner[0], cy, inner[2], 11.0 * s],
@@ -5037,7 +5520,7 @@ impl StudioState {
                 ctx.draw_text_clipped(
                     inner[0],
                     cy,
-                    8.2 * s,
+                    9.3 * s,
                     if applied { EDITOR_ACCENT } else { EDITOR_DIM },
                     label,
                     [inner[0], cy, inner[2], 11.0 * s],
@@ -5051,7 +5534,7 @@ impl StudioState {
                 ctx.draw_text_clipped(
                     inner[0],
                     cy,
-                    9.0 * s,
+                    10.0 * s,
                     EDITOR_DIM,
                     if has_font {
                         "图片素材"
@@ -5065,7 +5548,7 @@ impl StudioState {
                     ctx.draw_text_clipped(
                         inner[0],
                         cy,
-                        8.4 * s,
+                        9.4 * s,
                         TEXT_DIM,
                         &line,
                         [inner[0], cy, inner[2], 11.0 * s],
@@ -5077,7 +5560,7 @@ impl StudioState {
                 ctx.draw_text_clipped(
                     inner[0],
                     cy,
-                    9.0 * s,
+                    10.0 * s,
                     EDITOR_DIM,
                     if has_font { "3D 展台" } else { "3D STAGE" },
                     [inner[0], cy, inner[2], 12.0 * s],
@@ -5087,17 +5570,17 @@ impl StudioState {
                 ctx.draw_text_clipped(
                     inner[0],
                     cy,
-                    8.8 * s,
+                    9.8 * s,
                     TEXT_DIM,
                     &info,
                     [inner[0], cy, inner[2], 11.0 * s],
                 );
                 cy += 12.0 * s;
-                for line in wrap_text(ctx, stage.description_cn(), 8.4 * s, inner[2], 3) {
+                for line in wrap_text(ctx, stage.description_cn(), 9.4 * s, inner[2], 3) {
                     ctx.draw_text_clipped(
                         inner[0],
                         cy,
-                        8.4 * s,
+                        9.4 * s,
                         EDITOR_DIM,
                         &line,
                         [inner[0], cy, inner[2], 11.0 * s],
@@ -5122,45 +5605,66 @@ impl StudioState {
         let has_font = ctx.has_font;
         let _ = input;
         ctx.ui.push_clip(rect);
-        ctx.ui.rect(rect, [0.006, 0.010, 0.020, 0.985]);
-        ctx.ui.rect(
-            [rect[0], rect[1], rect[2], 1.5],
-            [ACCENT[0], ACCENT[1], ACCENT[2], 0.45],
+        let well_radius = (18.0 * s).clamp(10.0, 30.0);
+        ctx.ui
+            .rounded_shadow(rect, well_radius, 10.0 * s, 2.0 * s, [0.0, 0.0, 0.0, 0.32]);
+        ctx.ui.rounded_rect_gradient(
+            rect,
+            well_radius,
+            [0.045, 0.065, 0.125, 0.80],
+            [0.014, 0.020, 0.050, 0.88],
+        );
+        ctx.ui.rounded_outline_gradient(
+            rect,
+            well_radius,
+            1.2,
+            [0.80, 0.92, 1.0, 0.42],
+            [0.40, 0.55, 0.85, 0.14],
         );
         let Some(item) = self.hall.selected_item().cloned() else {
             ctx.ui.pop_clip();
             return;
         };
         // Stage header line.
-        let header_h = 24.0 * s;
+        let header_h = 27.0 * s;
+        ctx.ui.circle(
+            [rect[0] + 17.0 * s, rect[1] + header_h * 0.5 + 0.5 * s],
+            3.4 * s,
+            ACCENT,
+        );
+        ctx.ui.circle(
+            [rect[0] + 17.0 * s, rect[1] + header_h * 0.5 + 0.5 * s],
+            6.8 * s,
+            [ACCENT[0], ACCENT[1], ACCENT[2], 0.20],
+        );
         ctx.draw_text_clipped(
-            rect[0] + 12.0 * s,
-            rect[1] + 5.0 * s,
-            11.0 * s,
-            EDITOR_TEXT,
+            rect[0] + 27.0 * s,
+            rect[1] + (header_h - 13.5 * s * 1.25) * 0.5,
+            13.5 * s,
+            [0.99, 0.995, 1.0, 1.0],
             &item.name_cn,
-            [rect[0] + 12.0 * s, rect[1], rect[2] * 0.56, header_h],
+            [rect[0] + 27.0 * s, rect[1], rect[2] * 0.54, header_h],
         );
         let sub = format!("{} · {}", item.category.label_cn(), item.name_en);
-        let sub_w = ctx.measure(&sub, 8.6 * s);
+        let sub_w = ctx.measure(&sub, 9.6 * s);
         ctx.draw_text_clipped(
-            rect[0] + rect[2] - sub_w - 12.0 * s,
-            rect[1] + 7.0 * s,
-            8.6 * s,
-            EDITOR_DIM,
+            rect[0] + rect[2] - sub_w - 14.0 * s,
+            rect[1] + (header_h - 9.6 * s * 1.25) * 0.5,
+            9.6 * s,
+            [0.76, 0.84, 0.96, 1.0],
             &sub,
             [
                 rect[0] + rect[2] * 0.5,
                 rect[1],
-                rect[2] * 0.5 - 12.0 * s,
+                rect[2] * 0.5 - 14.0 * s,
                 header_h,
             ],
         );
         let content = [
-            rect[0] + 12.0 * s,
+            rect[0] + 14.0 * s,
             rect[1] + header_h + 4.0 * s,
-            rect[2] - 24.0 * s,
-            rect[3] - header_h - 16.0 * s,
+            rect[2] - 28.0 * s,
+            rect[3] - header_h - 22.0 * s,
         ];
         match &item.kind {
             ExhibitKind::Icon(icon) => {
@@ -5172,27 +5676,42 @@ impl StudioState {
                     tile_side,
                     tile_side,
                 ];
-                ctx.ui.rect(
-                    [tile[0] + 3.0 * s, tile[1] + 4.0 * s, tile[2], tile[3]],
-                    [0.0, 0.0, 0.0, 0.35],
+                let tile_r = 20.0 * s;
+                ctx.ui
+                    .rounded_shadow(tile, tile_r, 14.0 * s, 5.0 * s, [0.0, 0.0, 0.0, 0.45]);
+                ctx.ui.rounded_rect_gradient(
+                    tile,
+                    tile_r,
+                    [0.14, 0.20, 0.34, 0.94],
+                    [0.035, 0.055, 0.11, 0.96],
                 );
-                ctx.ui.rect(tile, [0.055, 0.075, 0.125, 0.94]);
-                ctx.ui.rect(
-                    [tile[0] + 2.0, tile[1] + 2.0, tile[2] - 4.0, tile[3] * 0.42],
-                    [1.0, 1.0, 1.0, 0.05],
-                );
-                ctx.ui.outline(tile, [0.62, 0.80, 1.0, 0.55]);
-                ctx.ui.outline(
+                ctx.ui.rounded_rect_gradient(
                     [
-                        tile[0] + 4.0 * s,
-                        tile[1] + 4.0 * s,
-                        tile[2] - 8.0 * s,
-                        tile[3] - 8.0 * s,
+                        tile[0] + tile_r * 0.55,
+                        tile[1] + 2.0 * s,
+                        tile[2] - tile_r * 1.1,
+                        tile[3] * 0.44,
                     ],
-                    [1.0, 1.0, 1.0, 0.12],
+                    12.0 * s,
+                    [1.0, 1.0, 1.0, 0.16],
+                    [1.0, 1.0, 1.0, 0.0],
+                );
+                ctx.ui.rounded_outline_gradient(
+                    tile,
+                    tile_r,
+                    1.5,
+                    [0.84, 0.95, 1.0, 0.72],
+                    [0.36, 0.58, 1.0, 0.24],
                 );
                 let display =
                     (self.hall.icon_lab.size as f32 * s).clamp(24.0 * s, tile_side * 0.66);
+                let tile_center = [tile[0] + tile[2] * 0.5, tile[1] + tile[3] * 0.5];
+                ctx.ui.circle_gradient(
+                    tile_center,
+                    tile_side * 0.36,
+                    [0.14, 0.36, 0.95, 0.34],
+                    [0.06, 0.18, 0.60, 0.0],
+                );
                 let icon_rect = [
                     tile[0] + (tile[2] - display) * 0.5,
                     tile[1] + (tile[3] - display) * 0.5,
@@ -5209,17 +5728,33 @@ impl StudioState {
                 );
                 // Optical-centering guides.
                 let guide = [1.0, 1.0, 1.0, 0.10];
-                ctx.ui
-                    .rect([tile[0], tile[1] + tile[3] * 0.5, tile[2], 1.0], guide);
-                ctx.ui
-                    .rect([tile[0] + tile[2] * 0.5, tile[1], 1.0, tile[3]], guide);
+                ctx.ui.rounded_rect(
+                    [
+                        tile[0] + 12.0 * s,
+                        tile[1] + tile[3] * 0.5,
+                        tile[2] - 24.0 * s,
+                        1.0,
+                    ],
+                    0.5,
+                    guide,
+                );
+                ctx.ui.rounded_rect(
+                    [
+                        tile[0] + tile[2] * 0.5,
+                        tile[1] + 12.0 * s,
+                        1.0,
+                        tile[3] - 24.0 * s,
+                    ],
+                    0.5,
+                    guide,
+                );
                 // Size bricks row.
                 let sizes = crate::exhibit::IconLab::SIZES;
                 let gap = 6.0 * s;
                 let brick_w = ((content[2] - gap * (sizes.len() as f32 - 1.0))
                     / sizes.len() as f32)
                     .max(30.0 * s);
-                let brick_y = content[1] + content[3] - 62.0 * s;
+                let brick_y = content[1] + content[3] - 70.0 * s;
                 let mut message = None;
                 for (index, size) in sizes.iter().enumerate() {
                     let brick = [
@@ -5231,15 +5766,50 @@ impl StudioState {
                     let active = self.hall.icon_lab.size == *size;
                     let hovered = rect_contains(brick, ctx.pointer);
                     let clicked = ctx.try_press(0x2900 + index as u32, hovered);
+                    let brick_r = 13.0 * s;
                     if active {
-                        ctx.ui.rect(brick, ACCENT_FILL);
-                        ctx.ui.outline(brick, ACCENT);
-                    } else if hovered {
-                        ctx.ui.rect(brick, SURFACE_HOVER);
-                        ctx.ui.outline(brick, OUTLINE);
+                        ctx.ui.rounded_shadow(
+                            brick,
+                            brick_r,
+                            7.0 * s,
+                            2.0,
+                            [0.22, 0.58, 1.0, 0.36],
+                        );
+                        ctx.ui.rounded_rect_gradient(
+                            brick,
+                            brick_r,
+                            [0.40, 0.72, 1.0, 0.50],
+                            [0.16, 0.40, 0.92, 0.30],
+                        );
+                        ctx.ui.rounded_outline_gradient(
+                            brick,
+                            brick_r,
+                            1.2,
+                            [0.88, 0.97, 1.0, 0.86],
+                            [0.34, 0.64, 1.0, 0.34],
+                        );
                     } else {
-                        ctx.ui.rect(brick, [1.0, 1.0, 1.0, 0.045]);
-                        ctx.ui.outline(brick, [1.0, 1.0, 1.0, 0.14]);
+                        ctx.ui.rounded_rect_gradient(
+                            brick,
+                            brick_r,
+                            if hovered {
+                                [1.0, 1.0, 1.0, 0.19]
+                            } else {
+                                [1.0, 1.0, 1.0, 0.11]
+                            },
+                            if hovered {
+                                [1.0, 1.0, 1.0, 0.06]
+                            } else {
+                                [1.0, 1.0, 1.0, 0.025]
+                            },
+                        );
+                        ctx.ui.rounded_outline_gradient(
+                            brick,
+                            brick_r,
+                            1.0,
+                            [1.0, 1.0, 1.0, if hovered { 0.55 } else { 0.38 }],
+                            [1.0, 1.0, 1.0, 0.10],
+                        );
                     }
                     let side = (*size as f32 * s).min(brick_w - 8.0 * s).min(38.0 * s);
                     let icon_box = [
@@ -5257,11 +5827,11 @@ impl StudioState {
                         self.hall.icon_lab.filled,
                     );
                     let label = format!("{size}");
-                    let lw = ctx.measure(&label, 7.8 * s);
+                    let lw = ctx.measure(&label, 9.0 * s);
                     ctx.draw_text_clipped(
                         brick[0] + (brick[2] - lw).max(0.0) * 0.5,
-                        brick[1] + brick[3] - 12.0 * s,
-                        7.8 * s,
+                        brick[1] + brick[3] - 14.0 * s,
+                        9.0 * s,
                         if active { EDITOR_TEXT } else { EDITOR_DIM },
                         &label,
                         brick,
@@ -5291,60 +5861,92 @@ impl StudioState {
                 );
                 ctx.draw_text_clipped(
                     content[0],
-                    content[1] + content[3] - 8.0 * s,
-                    8.0 * s,
-                    EDITOR_DIM,
+                    content[1] + content[3] - 11.5 * s,
+                    9.4 * s,
+                    [0.82, 0.88, 0.98, 1.0],
                     &note,
                     [
                         content[0],
-                        content[1] + content[3] - 10.0 * s,
+                        content[1] + content[3] - 15.0 * s,
                         content[2],
-                        10.0 * s,
+                        15.0 * s,
                     ],
                 );
             }
             ExhibitKind::Material(preset) => {
                 let style = preset.style();
                 let (body, glow) = preset_palette(*preset);
-                let card_w = (content[2] * 0.54).max(120.0 * s);
+                let compact = content[2] < 430.0;
+                let card_w = if compact {
+                    content[2]
+                } else {
+                    (content[2] * 0.54).max(120.0 * s)
+                };
                 let card = [content[0], content[1], card_w, content[3]];
                 // Background swatch panel showing the glass body over black.
+                let card_r = 18.0 * s;
                 ctx.ui
-                    .rect(card, [body[0] * 0.16, body[1] * 0.16, body[2] * 0.18, 0.92]);
-                ctx.ui.outline(card, [glow[0], glow[1], glow[2], 0.50]);
-                let radius = 12.0 * s;
+                    .rounded_shadow(card, card_r, 10.0 * s, 3.0 * s, [0.0, 0.0, 0.0, 0.35]);
+                ctx.ui.rounded_rect_gradient(
+                    card,
+                    card_r,
+                    [
+                        body[0] * 0.34 + 0.03,
+                        body[1] * 0.34 + 0.03,
+                        body[2] * 0.38 + 0.04,
+                        0.94,
+                    ],
+                    [
+                        body[0] * 0.12 + 0.01,
+                        body[1] * 0.12 + 0.01,
+                        body[2] * 0.16 + 0.02,
+                        0.94,
+                    ],
+                );
+                ctx.ui.rounded_outline_gradient(
+                    card,
+                    card_r,
+                    1.2,
+                    [glow[0], glow[1], glow[2], 0.68],
+                    [glow[0] * 0.5, glow[1] * 0.5, glow[2] * 0.6, 0.24],
+                );
                 let panel = [
                     card[0] + 16.0 * s,
                     card[1] + 22.0 * s,
                     card[2] - 32.0 * s,
                     (card[3] * 0.40).max(56.0 * s),
                 ];
-                ctx.ui.rect(
-                    [panel[0] + 3.0 * s, panel[1] + 4.0 * s, panel[2], panel[3]],
-                    [0.0, 0.0, 0.0, 0.35],
-                );
-                ctx.ui.rect(
+                let panel_r = 16.0 * s;
+                ctx.ui
+                    .rounded_shadow(panel, panel_r, 14.0 * s, 5.0 * s, [0.0, 0.0, 0.0, 0.42]);
+                ctx.ui.rounded_rect_gradient(
                     panel,
-                    [body[0] * 0.42, body[1] * 0.42, body[2] * 0.46, 0.62],
+                    panel_r,
+                    [body[0] * 0.62, body[1] * 0.62, body[2] * 0.68, 0.72],
+                    [body[0] * 0.26, body[1] * 0.26, body[2] * 0.34, 0.66],
                 );
-                ctx.ui.rect(
+                ctx.ui.rounded_rect_gradient(
                     [
-                        panel[0] + 4.0 * s,
-                        panel[1] + 4.0 * s,
-                        panel[2] - 8.0 * s,
-                        panel[3] * 0.36,
+                        panel[0] + panel_r * 0.5,
+                        panel[1] + 2.0 * s,
+                        panel[2] - panel_r,
+                        panel[3] * 0.42,
                     ],
-                    [glow[0], glow[1], glow[2], 0.10],
+                    10.0 * s,
+                    [glow[0], glow[1], glow[2], 0.26],
+                    [glow[0], glow[1], glow[2], 0.0],
                 );
-                ctx.ui.outline(panel, [glow[0], glow[1], glow[2], 0.85]);
-                ctx.ui.rect(
-                    [
-                        panel[0] + radius,
-                        panel[1] + 1.0,
-                        (panel[2] - 2.0 * radius).max(1.0),
-                        1.5,
-                    ],
-                    [1.0, 1.0, 1.0, 0.55],
+                ctx.ui.rounded_outline_gradient(
+                    panel,
+                    panel_r,
+                    1.5,
+                    [glow[0] + 0.20, glow[1] + 0.20, glow[2] + 0.10, 0.92],
+                    [glow[0], glow[1], glow[2], 0.32],
+                );
+                ctx.ui.circle(
+                    [panel[0] + panel_r + 6.0 * s, panel[1] + 5.0 * s],
+                    10.0 * s,
+                    [glow[0], glow[1], glow[2], 0.18],
                 );
                 ctx.draw_text_clipped(
                     panel[0] + 12.0 * s,
@@ -5373,101 +5975,168 @@ impl StudioState {
                     74.0 * s,
                     19.0 * s,
                 ];
-                ctx.ui.rect(sample_btn, [glow[0], glow[1], glow[2], 0.34]);
-                ctx.ui
-                    .outline(sample_btn, [glow[0], glow[1], glow[2], 0.95]);
+                let btn_r = PaintCtx::capsule(sample_btn);
+                ctx.ui.rounded_shadow(
+                    sample_btn,
+                    btn_r,
+                    6.0 * s,
+                    1.5,
+                    [glow[0], glow[1], glow[2], 0.38],
+                );
+                ctx.ui.rounded_rect_gradient(
+                    sample_btn,
+                    btn_r,
+                    [
+                        glow[0] * 0.85 + 0.16,
+                        glow[1] * 0.85 + 0.16,
+                        glow[2] * 0.85 + 0.12,
+                        0.72,
+                    ],
+                    [glow[0] * 0.60, glow[1] * 0.60, glow[2] * 0.66, 0.60],
+                );
+                ctx.ui.rounded_outline_gradient(
+                    sample_btn,
+                    btn_r,
+                    1.2,
+                    [1.0, 1.0, 1.0, 0.86],
+                    [glow[0], glow[1], glow[2], 0.48],
+                );
+                let ok = if has_font { "确认" } else { "OK" };
+                let ok_w = ctx.measure(ok, 9.4 * s);
                 ctx.draw_text(
-                    sample_btn[0] + 9.0 * s,
-                    sample_btn[1] + (19.0 * s - 8.8 * s * 1.25) * 0.5,
-                    8.8 * s,
-                    [1.0, 1.0, 1.0, 0.96],
-                    if has_font { "确认" } else { "OK" },
+                    sample_btn[0] + (sample_btn[2] - ok_w) * 0.5,
+                    sample_btn[1] + (sample_btn[3] - 9.4 * s * 1.25) * 0.5,
+                    9.4 * s,
+                    [1.0, 1.0, 1.0, 0.98],
+                    ok,
                 );
                 let sample_toggle = [
                     panel[0] + 96.0 * s,
                     panel[1] + panel[3] - 28.0 * s,
                     38.0 * s,
-                    15.0 * s,
+                    16.0 * s,
                 ];
-                ctx.ui
-                    .rect(sample_toggle, [glow[0], glow[1], glow[2], 0.55]);
-                ctx.ui
-                    .outline(sample_toggle, [glow[0], glow[1], glow[2], 0.9]);
-                ctx.ui.rect(
+                let tg_r = PaintCtx::capsule(sample_toggle);
+                ctx.ui.rounded_rect_gradient(
+                    sample_toggle,
+                    tg_r,
                     [
-                        sample_toggle[0] + sample_toggle[2] - 16.0 * s,
-                        sample_toggle[1] + 2.0 * s,
-                        11.0 * s,
-                        11.0 * s,
+                        glow[0] * 0.9 + 0.10,
+                        glow[1] * 0.9 + 0.10,
+                        glow[2] * 0.9 + 0.10,
+                        0.80,
                     ],
-                    [0.98, 0.99, 1.0, 0.96],
+                    [glow[0] * 0.55, glow[1] * 0.55, glow[2] * 0.65, 0.72],
                 );
-                // Right parameter column.
-                let info_x = content[0] + card_w + 14.0 * s;
-                let info_w = (content[0] + content[2] - info_x).max(40.0 * s);
-                let mut iy = content[1] + 2.0 * s;
-                ctx.draw_text_clipped(
-                    info_x,
-                    iy,
-                    10.0 * s,
-                    EDITOR_TEXT,
-                    &item.desc_cn,
-                    [info_x, iy, info_w, 14.0 * s],
+                ctx.ui.rounded_outline_gradient(
+                    sample_toggle,
+                    tg_r,
+                    1.1,
+                    [1.0, 1.0, 1.0, 0.86],
+                    [glow[0], glow[1], glow[2], 0.42],
                 );
-                iy += 17.0 * s;
-                for line in wrap_text(ctx, &item.desc_cn, 8.8 * s, info_w, 3) {
+                let knob_r = 5.6 * s;
+                ctx.ui.circle(
+                    [
+                        sample_toggle[0] + sample_toggle[2] - knob_r - 2.2 * s,
+                        sample_toggle[1] + 8.0 * s + 0.8 * s,
+                    ],
+                    knob_r + 0.5 * s,
+                    [0.0, 0.0, 0.0, 0.30],
+                );
+                ctx.ui.circle_gradient(
+                    [
+                        sample_toggle[0] + sample_toggle[2] - knob_r - 2.2 * s,
+                        sample_toggle[1] + 8.0 * s,
+                    ],
+                    knob_r,
+                    [1.0; 4],
+                    [0.82, 0.88, 0.97, 1.0],
+                );
+                // Right parameter column (hidden on compact stages; the
+                // right-hand inspector carries the full values there).
+                if !compact {
+                    let info_x = content[0] + card_w + 14.0 * s;
+                    let info_w = (content[0] + content[2] - info_x).max(40.0 * s);
+                    let mut iy = content[1] + 2.0 * s;
+                    ctx.ui.rounded_rect(
+                        [info_x, iy + 1.5 * s, 2.6 * s, 10.0 * s],
+                        1.3 * s,
+                        [glow[0], glow[1], glow[2], 0.95],
+                    );
                     ctx.draw_text_clipped(
-                        info_x,
+                        info_x + 8.0 * s,
                         iy,
-                        8.8 * s,
-                        TEXT_DIM,
-                        &line,
-                        [info_x, iy, info_w, 11.5 * s],
-                    );
-                    iy += 11.5 * s;
-                }
-                iy += 5.0 * s;
-                let params = [
-                    ("模糊半径", format!("{:.0} px", style.blur.radius_px)),
-                    ("圆角", format!("{:.0} px", style.corner_radius_px)),
-                    ("折射厚度", format!("{:.2}", style.lens.thickness)),
-                    ("折射率 IOR", format!("{:.2}", style.lens.ior)),
-                    ("描边宽度", format!("{:.1} px", style.rim.width_px)),
-                    ("描边强度", format!("{:.2}", style.rim.intensity)),
-                    ("着色强度", format!("{:.2}", style.tint.tint_strength)),
-                    ("不透明度", format!("{:.2}", style.opacity)),
-                ];
-                for (index, (name, value)) in params.iter().enumerate() {
-                    if iy + 18.0 * s > content[1] + content[3] {
-                        break;
-                    }
-                    let row_bg = [info_x, iy, info_w, 17.0 * s];
-                    ctx.ui.rect(
-                        row_bg,
-                        if index % 2 == 0 {
-                            [1.0, 1.0, 1.0, 0.045]
+                        10.4 * s,
+                        [0.86, 0.94, 1.0, 1.0],
+                        if has_font {
+                            "简介 Overview"
                         } else {
-                            [0.0, 0.0, 0.0, 0.16]
+                            "OVERVIEW"
                         },
+                        [info_x, iy, info_w, 15.0 * s],
                     );
-                    ctx.draw_text_clipped(
-                        info_x + 5.0 * s,
-                        iy + 3.0 * s,
-                        8.6 * s,
-                        TEXT_DIM,
-                        name,
-                        [info_x, iy, info_w * 0.56, 15.0 * s],
-                    );
-                    let vw = ctx.measure(value, 8.6 * s);
-                    ctx.draw_text_clipped(
-                        info_x + info_w - vw - 5.0 * s,
-                        iy + 3.0 * s,
-                        8.6 * s,
-                        [glow[0], glow[1], glow[2], 0.98],
-                        value,
-                        [info_x + info_w * 0.4, iy, info_w * 0.6, 15.0 * s],
-                    );
-                    iy += 19.0 * s;
+                    iy += 17.0 * s;
+                    for line in wrap_text(ctx, &item.desc_cn, 9.4 * s, info_w, 3) {
+                        ctx.draw_text_clipped(
+                            info_x,
+                            iy,
+                            9.4 * s,
+                            [0.84, 0.89, 0.97, 1.0],
+                            &line,
+                            [info_x, iy, info_w, 13.0 * s],
+                        );
+                        iy += 12.6 * s;
+                    }
+                    iy += 5.0 * s;
+                    let params = [
+                        ("模糊半径", format!("{:.0} px", style.blur.radius_px)),
+                        ("圆角", format!("{:.0} px", style.corner_radius_px)),
+                        ("折射厚度", format!("{:.2}", style.lens.thickness)),
+                        ("折射率 IOR", format!("{:.2}", style.lens.ior)),
+                        ("描边宽度", format!("{:.1} px", style.rim.width_px)),
+                        ("描边强度", format!("{:.2}", style.rim.intensity)),
+                        ("着色强度", format!("{:.2}", style.tint.tint_strength)),
+                        ("不透明度", format!("{:.2}", style.opacity)),
+                    ];
+                    for (index, (name, value)) in params.iter().enumerate() {
+                        if iy + 18.0 * s > content[1] + content[3] {
+                            break;
+                        }
+                        let row_bg = [info_x, iy, info_w, 18.0 * s];
+                        ctx.ui.rounded_rect(
+                            row_bg,
+                            6.0 * s,
+                            if index % 2 == 0 {
+                                [1.0, 1.0, 1.0, 0.065]
+                            } else {
+                                [0.0, 0.0, 0.0, 0.18]
+                            },
+                        );
+                        ctx.draw_text_clipped(
+                            info_x + 6.0 * s,
+                            iy + 3.5 * s,
+                            9.2 * s,
+                            [0.82, 0.88, 0.97, 1.0],
+                            name,
+                            [info_x, iy, info_w * 0.56, 16.0 * s],
+                        );
+                        let vw = ctx.measure(value, 9.2 * s);
+                        ctx.draw_text_clipped(
+                            info_x + info_w - vw - 6.0 * s,
+                            iy + 3.5 * s,
+                            9.2 * s,
+                            [
+                                (glow[0] + 0.25).min(1.0),
+                                (glow[1] + 0.20).min(1.0),
+                                (glow[2] + 0.10).min(1.0),
+                                1.0,
+                            ],
+                            value,
+                            [info_x + info_w * 0.4, iy, info_w * 0.6, 16.0 * s],
+                        );
+                        iy += 20.5 * s;
+                    }
                 }
             }
             ExhibitKind::Component(component) => {
@@ -5493,33 +6162,50 @@ impl StudioState {
                     let active = *state == self.hall.component_state;
                     let hovered = rect_contains(cell, ctx.pointer);
                     let clicked = ctx.try_press(0x2A00 + index as u32, hovered);
-                    ctx.ui.rect(
-                        cell,
-                        if active {
-                            [0.06, 0.13, 0.22, 0.86]
-                        } else {
-                            [0.025, 0.035, 0.055, 0.86]
-                        },
-                    );
-                    ctx.ui.outline(
-                        cell,
-                        if active {
-                            ACCENT
-                        } else if hovered {
-                            [1.0, 1.0, 1.0, 0.42]
-                        } else {
-                            [1.0, 1.0, 1.0, 0.14]
-                        },
-                    );
+                    let cell_r = 13.0 * s;
                     if active {
-                        ctx.ui.rect(
+                        ctx.ui
+                            .rounded_shadow(cell, cell_r, 7.0 * s, 2.0, [0.22, 0.58, 1.0, 0.34]);
+                        ctx.ui.rounded_rect_gradient(
+                            cell,
+                            cell_r,
+                            [0.055, 0.16, 0.42, 0.86],
+                            [0.014, 0.045, 0.16, 0.86],
+                        );
+                        ctx.ui.rounded_outline_gradient(
+                            cell,
+                            cell_r,
+                            1.3,
+                            [0.66, 0.86, 1.0, 0.92],
+                            [0.12, 0.38, 1.0, 0.44],
+                        );
+                        ctx.ui.rounded_rect(
                             [
-                                cell[0],
-                                cell[1] + 3.0 * s,
-                                2.5 * s,
-                                (cell[3] - 6.0 * s).max(1.0),
+                                cell[0] + 1.5 * s,
+                                cell[1] + 5.0 * s,
+                                3.0 * s,
+                                (cell[3] - 10.0 * s).max(2.0),
                             ],
+                            1.5 * s,
                             ACCENT,
+                        );
+                    } else {
+                        ctx.ui.rounded_rect_gradient(
+                            cell,
+                            cell_r,
+                            if hovered {
+                                [0.13, 0.18, 0.28, 0.86]
+                            } else {
+                                [0.085, 0.115, 0.185, 0.84]
+                            },
+                            [0.030, 0.042, 0.078, 0.84],
+                        );
+                        ctx.ui.rounded_outline_gradient(
+                            cell,
+                            cell_r,
+                            1.0,
+                            [1.0, 1.0, 1.0, if hovered { 0.56 } else { 0.34 }],
+                            [1.0, 1.0, 1.0, 0.10],
                         );
                     }
                     let label = if has_font {
@@ -5528,18 +6214,22 @@ impl StudioState {
                         state.label_en()
                     };
                     ctx.draw_text_clipped(
-                        cell[0] + 6.0 * s,
-                        cell[1] + 4.0 * s,
-                        8.8 * s,
-                        if active { EDITOR_TEXT } else { EDITOR_DIM },
+                        cell[0] + (if active { 9.0 } else { 8.0 }) * s,
+                        cell[1] + 4.5 * s,
+                        9.8 * s,
+                        if active {
+                            [1.0, 1.0, 1.0, 1.0]
+                        } else {
+                            [0.82, 0.88, 0.97, 1.0]
+                        },
                         label,
-                        [cell[0] + 4.0 * s, cell[1], cell[2] - 8.0 * s, 13.0 * s],
+                        [cell[0] + 6.0 * s, cell[1], cell[2] - 12.0 * s, 15.0 * s],
                     );
                     let widget = [
-                        cell[0] + 4.0 * s,
-                        cell[1] + 16.0 * s,
-                        cell[2] - 8.0 * s,
-                        (cell[3] - 20.0 * s).max(16.0 * s),
+                        cell[0] + 6.0 * s,
+                        cell[1] + 19.0 * s,
+                        cell[2] - 12.0 * s,
+                        (cell[3] - 25.0 * s).max(16.0 * s),
                     ];
                     if widget[3] > 12.0 * s {
                         paint_hall_component_widget(
@@ -5564,14 +6254,14 @@ impl StudioState {
                 ctx.draw_text_clipped(
                     content[0],
                     content[1] + content[3] + 1.0 * s,
-                    8.0 * s,
-                    EDITOR_DIM,
+                    9.4 * s,
+                    [0.82, 0.88, 0.98, 1.0],
                     &format!(
                         "{} 组件 · 8 状态矩阵 · {}",
                         component.label_en(),
                         self.hall.component_state.description_cn()
                     ),
-                    [content[0], content[1] + content[3], content[2], 10.0 * s],
+                    [content[0], content[1] + content[3], content[2], 15.0 * s],
                 );
             }
             ExhibitKind::Audio(clip) => {
@@ -5581,8 +6271,7 @@ impl StudioState {
                     content[2],
                     (content[3] * 0.46).max(56.0 * s),
                 ];
-                ctx.ui.rect(graph, [0.0, 0.0, 0.0, 0.30]);
-                ctx.ui.outline(graph, [1.0, 1.0, 1.0, 0.14]);
+                ctx.paint_inset(graph, 16.0 * s);
                 paint_hall_waveform(
                     ctx,
                     [
@@ -5621,23 +6310,51 @@ impl StudioState {
                 ctx.draw_text_clipped(
                     content[0],
                     info_y,
-                    9.0 * s,
-                    if playing { EDITOR_TEXT } else { EDITOR_DIM },
+                    10.2 * s,
+                    if playing {
+                        [1.0, 1.0, 1.0, 1.0]
+                    } else {
+                        [0.82, 0.88, 0.97, 1.0]
+                    },
                     &status_text,
-                    [content[0], info_y, content[2], 12.0 * s],
+                    [content[0], info_y, content[2], 14.0 * s],
                 );
-                let meter_y = info_y + 18.0 * s;
+                let meter_y = info_y + 20.0 * s;
                 let meter = [content[0], meter_y, content[2], 9.0 * s];
-                ctx.ui.rect(meter, [0.0, 0.0, 0.0, 0.42]);
+                ctx.ui.rounded_rect_gradient(
+                    meter,
+                    4.5 * s,
+                    [0.0, 0.0, 0.0, 0.44],
+                    [0.0, 0.0, 0.0, 0.26],
+                );
+                ctx.ui.rounded_outline_gradient(
+                    meter,
+                    4.5 * s,
+                    1.0,
+                    [0.0, 0.0, 0.0, 0.45],
+                    [1.0, 1.0, 1.0, 0.22],
+                );
                 let peak = self.hall.audio_peak().clamp(0.0, 1.0);
-                let peak_color = if peak > 0.85 {
-                    [1.0, 0.46, 0.40, 0.95]
+                let (peak_top, peak_bottom) = if peak > 0.85 {
+                    ([1.0, 0.62, 0.52, 1.0], [1.0, 0.36, 0.34, 1.0])
                 } else {
-                    [0.50, 0.92, 0.78, 0.95]
+                    ([0.64, 1.0, 0.90, 1.0], [0.30, 0.80, 0.70, 1.0])
                 };
-                ctx.ui
-                    .rect([meter[0], meter[1], meter[2] * peak, meter[3]], peak_color);
-                ctx.ui.outline(meter, [1.0, 1.0, 1.0, 0.18]);
+                if peak > 0.01 {
+                    ctx.ui.push_clip(meter);
+                    ctx.ui.rounded_rect_gradient(
+                        [
+                            meter[0],
+                            meter[1],
+                            (meter[2] * peak).max(meter[3]),
+                            meter[3],
+                        ],
+                        4.5 * s,
+                        peak_top,
+                        peak_bottom,
+                    );
+                    ctx.ui.pop_clip();
+                }
                 // Spatial response: stereo bars + panning dot.
                 let stereo_y = meter_y + 20.0 * s;
                 let stereo_h = (content[1] + content[3] - stereo_y - 4.0 * s).max(28.0 * s);
@@ -5661,25 +6378,41 @@ impl StudioState {
                 for (rect, gain, label) in
                     [(left_rect, left_gain, "L"), (right_rect, right_gain, "R")]
                 {
-                    ctx.ui.rect(rect, [0.0, 0.0, 0.0, 0.42]);
+                    let bar_r = (rect[2] * 0.34).clamp(6.0 * s, 14.0 * s);
+                    ctx.ui.rounded_rect_gradient(
+                        rect,
+                        bar_r,
+                        [0.0, 0.0, 0.0, 0.44],
+                        [0.0, 0.0, 0.0, 0.26],
+                    );
                     let gh = (rect[3] * gain.clamp(0.0, 1.0)).max(0.0);
+                    ctx.ui.push_clip(rect);
                     if gh > 0.5 {
-                        ctx.ui.rect(
+                        ctx.ui.rounded_rect_gradient(
                             [
-                                rect[0] + 2.0 * s,
-                                rect[1] + rect[3] - gh,
-                                rect[2] - 4.0 * s,
-                                gh,
+                                rect[0] + 3.0 * s,
+                                rect[1] + rect[3] - gh + 1.0 * s,
+                                rect[2] - 6.0 * s,
+                                (gh - 2.0 * s).max(2.0 * s),
                             ],
-                            [0.50, 0.92, 0.78, 0.88],
+                            bar_r - 1.5 * s,
+                            [0.66, 1.0, 0.90, 0.95],
+                            [0.26, 0.78, 0.68, 0.92],
                         );
                     }
-                    ctx.ui.outline(rect, [1.0, 1.0, 1.0, 0.20]);
-                    let lw = ctx.measure(label, 7.6 * s);
+                    ctx.ui.pop_clip();
+                    ctx.ui.rounded_outline_gradient(
+                        rect,
+                        bar_r,
+                        1.0,
+                        [0.0, 0.0, 0.0, 0.42],
+                        [1.0, 1.0, 1.0, 0.24],
+                    );
+                    let lw = ctx.measure(label, 8.8 * s);
                     ctx.draw_text(
                         rect[0] + (rect[2] - lw).max(0.0) * 0.5,
-                        rect[1] + rect[3] + 2.0 * s,
-                        7.6 * s,
+                        rect[1] + rect[3] + 3.0 * s,
+                        8.8 * s,
                         EDITOR_TEXT,
                         label,
                     );
@@ -5687,44 +6420,74 @@ impl StudioState {
                 // Pan rail to the right of the stereo meters.
                 let rail_x = right_rect[0] + right_rect[2] + 16.0 * s;
                 let rail_w = (content[0] + content[2] - rail_x).max(30.0 * s);
-                let rail = [rail_x, stereo_y + bar_h * 0.5 - 3.0 * s, rail_w, 6.0 * s];
-                ctx.ui.rect(rail, [0.0, 0.0, 0.0, 0.40]);
-                ctx.ui.outline(rail, [1.0, 1.0, 1.0, 0.18]);
+                let rail = [rail_x, stereo_y + bar_h * 0.5 - 3.5 * s, rail_w, 7.0 * s];
+                ctx.ui.rounded_rect_gradient(
+                    rail,
+                    3.5 * s,
+                    [0.0, 0.0, 0.0, 0.44],
+                    [0.0, 0.0, 0.0, 0.26],
+                );
+                ctx.ui.rounded_outline_gradient(
+                    rail,
+                    3.5 * s,
+                    1.0,
+                    [0.0, 0.0, 0.0, 0.42],
+                    [1.0, 1.0, 1.0, 0.24],
+                );
                 ctx.draw_text_clipped(
                     rail_x,
                     stereo_y,
-                    8.0 * s,
-                    EDITOR_DIM,
+                    9.2 * s,
+                    [0.80, 0.88, 0.98, 1.0],
                     if self.hall.audio_spatial_enabled() {
                         "空间声像 SPATIAL PAN"
                     } else {
                         "居中 CENTER"
                     },
-                    [rail_x, stereo_y, rail_w, 11.0 * s],
+                    [rail_x, stereo_y, rail_w, 13.0 * s],
                 );
-                let dot = 9.0 * s;
-                let pan_x =
-                    rail[0] + rail[2] * 0.5 + pan.clamp(-1.0, 1.0) * (rail[2] * 0.5 - dot * 0.5)
-                        - dot * 0.5;
-                ctx.ui.rect(
-                    [pan_x, rail[1] - 1.5 * s, dot, dot - 2.0 * s],
+                let pan_r = 6.6 * s;
+                let pan_cx =
+                    (rail[0] + rail[2] * 0.5 + pan.clamp(-1.0, 1.0) * (rail[2] * 0.5 - pan_r))
+                        .clamp(rail[0] + pan_r, rail[0] + rail[2] - pan_r);
+                let pan_cy = rail[1] + rail[3] * 0.5;
+                if self.hall.audio_spatial_enabled() {
+                    ctx.ui.circle(
+                        [pan_cx, pan_cy],
+                        pan_r + 4.5 * s,
+                        [ACCENT[0], ACCENT[1], ACCENT[2], 0.24],
+                    );
+                }
+                ctx.ui.circle(
+                    [pan_cx, pan_cy + 1.0 * s],
+                    pan_r + 0.4 * s,
+                    [0.0, 0.0, 0.0, 0.35],
+                );
+                ctx.ui.circle_gradient(
+                    [pan_cx, pan_cy],
+                    pan_r,
                     if self.hall.audio_spatial_enabled() {
-                        ACCENT
+                        [0.94, 0.98, 1.0, 1.0]
                     } else {
-                        [0.7, 0.75, 0.82, 0.9]
+                        [0.94, 0.96, 1.0, 1.0]
+                    },
+                    if self.hall.audio_spatial_enabled() {
+                        [0.34, 0.68, 1.0, 1.0]
+                    } else {
+                        [0.62, 0.68, 0.78, 1.0]
                     },
                 );
                 ctx.draw_text_clipped(
                     rail_x,
-                    rail[1] + 12.0 * s,
-                    7.8 * s,
-                    EDITOR_DIM,
+                    rail[1] + 16.0 * s,
+                    9.0 * s,
+                    [0.74, 0.82, 0.95, 1.0],
                     &format!(
                         "{} · 波形 {} 段包络",
                         clip.clip_name(),
                         self.hall.audio_peaks().len()
                     ),
-                    [rail_x, rail[1] + 10.0 * s, rail_w, 10.0 * s],
+                    [rail_x, rail[1] + 13.0 * s, rail_w, 13.0 * s],
                 );
             }
             ExhibitKind::Motion(_) => {
@@ -5734,14 +6497,15 @@ impl StudioState {
                     content[2],
                     (content[3] * 0.48).max(60.0 * s),
                 ];
-                ctx.ui.rect(graph, [0.0, 0.0, 0.0, 0.32]);
-                ctx.ui.outline(graph, [1.0, 1.0, 1.0, 0.14]);
+                ctx.paint_inset(graph, 16.0 * s);
                 // Baseline + sampled curve.
                 let base_y = graph[1] + graph[3] - 10.0 * s;
                 let top_y = graph[1] + 10.0 * s;
-                ctx.ui.rect(
-                    [graph[0] + 8.0 * s, base_y, graph[2] - 16.0 * s, 1.0],
-                    [1.0, 1.0, 1.0, 0.16],
+                ctx.ui.rounded_rect_gradient(
+                    [graph[0] + 14.0 * s, base_y, graph[2] - 28.0 * s, 1.2],
+                    0.6,
+                    [1.0, 1.0, 1.0, 0.24],
+                    [1.0, 1.0, 1.0, 0.08],
                 );
                 let samples = 72usize;
                 let mut previous: Option<[f32; 2]> = None;
@@ -5751,26 +6515,32 @@ impl StudioState {
                     let x = graph[0] + 10.0 * s + t * (graph[2] - 20.0 * s);
                     let y = base_y - value * (base_y - top_y) * 0.82;
                     if let Some(prev) = previous {
-                        draw_rect_line(
-                            ctx,
-                            prev,
-                            [x, y],
-                            2.0 * s,
-                            [ACCENT[0], ACCENT[1], ACCENT[2], 0.95],
-                        );
+                        draw_rect_line(ctx, prev, [x, y], 2.6 * s, [0.58, 0.88, 1.0, 0.98]);
                     }
                     previous = Some([x, y]);
                 }
                 let progress = self.hall.motion.progress().clamp(0.0, 1.0);
                 let play_x = graph[0] + 10.0 * s + progress * (graph[2] - 20.0 * s);
-                ctx.ui.rect(
+                ctx.ui.rounded_rect(
                     [
-                        play_x - 1.0 * s,
+                        play_x - 3.0 * s,
                         graph[1] + 4.0 * s,
-                        2.0 * s,
+                        6.0 * s,
                         graph[3] - 8.0 * s,
                     ],
-                    [1.0, 0.86, 0.42, 0.95],
+                    3.0 * s,
+                    [1.0, 0.84, 0.36, 0.18],
+                );
+                ctx.ui.rounded_rect_gradient(
+                    [
+                        play_x - 1.2 * s,
+                        graph[1] + 5.0 * s,
+                        2.4 * s,
+                        graph[3] - 10.0 * s,
+                    ],
+                    1.2 * s,
+                    [1.0, 0.94, 0.62, 1.0],
+                    [1.0, 0.76, 0.28, 0.96],
                 );
                 // Moving exhibit card follows the live motion value.
                 let value = self.hall.motion.value().clamp(-0.35, 1.45);
@@ -5778,8 +6548,20 @@ impl StudioState {
                 let stage_h = (content[1] + content[3] - stage_y).max(42.0 * s);
                 let track_x = content[0] + 8.0 * s;
                 let track_w = content[2] - 16.0 * s;
-                let track = [track_x, stage_y + stage_h * 0.5 - 1.5 * s, track_w, 3.0 * s];
-                ctx.ui.rect(track, [0.0, 0.0, 0.0, 0.45]);
+                let track = [track_x, stage_y + stage_h * 0.5 - 2.0 * s, track_w, 4.0 * s];
+                ctx.ui.rounded_rect_gradient(
+                    track,
+                    2.0 * s,
+                    [0.0, 0.0, 0.0, 0.46],
+                    [0.0, 0.0, 0.0, 0.28],
+                );
+                ctx.ui.rounded_outline_gradient(
+                    track,
+                    2.0 * s,
+                    1.0,
+                    [0.0, 0.0, 0.0, 0.42],
+                    [1.0, 1.0, 1.0, 0.22],
+                );
                 let card_w = 58.0 * s;
                 let card_h = (stage_h - 10.0 * s).clamp(28.0 * s, 58.0 * s);
                 let cx = track_x
@@ -5791,25 +6573,52 @@ impl StudioState {
                     card_w,
                     card_h,
                 ];
-                ctx.ui.rect(card, [ACCENT[0], ACCENT[1], ACCENT[2], 0.34]);
-                ctx.ui.outline(card, ACCENT);
-                ctx.ui.rect(
-                    [
-                        card[0] + 5.0 * s,
-                        card[1] + 5.0 * s,
-                        card[2] - 10.0 * s,
-                        2.0 * s,
-                    ],
-                    [1.0, 1.0, 1.0, 0.72],
+                let card_r = 12.0 * s;
+                ctx.ui
+                    .rounded_shadow(card, card_r, 8.0 * s, 3.0 * s, [0.0, 0.0, 0.0, 0.42]);
+                ctx.ui.rounded_rect_gradient(
+                    card,
+                    card_r,
+                    [0.44, 0.76, 1.0, 0.80],
+                    [0.16, 0.42, 0.94, 0.78],
                 );
-                ctx.ui.rect(
+                ctx.ui.rounded_outline_gradient(
+                    card,
+                    card_r,
+                    1.3,
+                    [0.95, 0.99, 1.0, 0.92],
+                    [0.42, 0.72, 1.0, 0.48],
+                );
+                ctx.ui.rounded_rect_gradient(
                     [
-                        card[0] + 5.0 * s,
-                        card[1] + 11.0 * s,
-                        (card[2] - 10.0 * s) * 0.65,
-                        2.0 * s,
+                        card[0] + card_r * 0.55,
+                        card[1] + 2.0 * s,
+                        (card[2] - card_r * 1.1).max(1.0),
+                        (card[3] * 0.42).max(1.0),
                     ],
-                    [1.0, 1.0, 1.0, 0.42],
+                    card_r * 0.4,
+                    [1.0, 1.0, 1.0, 0.28],
+                    [1.0, 1.0, 1.0, 0.0],
+                );
+                ctx.ui.rounded_rect(
+                    [
+                        card[0] + 6.0 * s,
+                        card[1] + 7.0 * s,
+                        (card[2] - 12.0 * s) * 0.62,
+                        2.4 * s,
+                    ],
+                    1.2 * s,
+                    [1.0, 1.0, 1.0, 0.78],
+                );
+                ctx.ui.rounded_rect(
+                    [
+                        card[0] + 6.0 * s,
+                        card[1] + 14.0 * s,
+                        (card[2] - 12.0 * s) * 0.42,
+                        2.2 * s,
+                    ],
+                    1.1 * s,
+                    [1.0, 1.0, 1.0, 0.48],
                 );
                 let info = format!(
                     "{} · value {:.3} · progress {:.0}% · speed {:.1}x",
@@ -5820,15 +6629,15 @@ impl StudioState {
                 );
                 ctx.draw_text_clipped(
                     content[0],
-                    content[1] + content[3] - 9.0 * s,
-                    8.4 * s,
-                    EDITOR_DIM,
+                    content[1] + content[3] - 10.0 * s,
+                    9.4 * s,
+                    [0.78, 0.85, 0.96, 1.0],
                     &info,
                     [
                         content[0],
-                        content[1] + content[3] - 11.0 * s,
+                        content[1] + content[3] - 14.0 * s,
                         content[2],
-                        11.0 * s,
+                        14.0 * s,
                     ],
                 );
             }
@@ -5843,8 +6652,22 @@ impl StudioState {
                     content[2] * 0.84,
                     (content[3] * 0.72).max(60.0 * s),
                 ];
-                ctx.ui.rect(frame, [0.03, 0.04, 0.06, 0.95]);
-                ctx.ui.outline(frame, [1.0, 1.0, 1.0, 0.22]);
+                let frame_r = 18.0 * s;
+                ctx.ui
+                    .rounded_shadow(frame, frame_r, 10.0 * s, 3.0 * s, [0.0, 0.0, 0.0, 0.40]);
+                ctx.ui.rounded_rect_gradient(
+                    frame,
+                    frame_r,
+                    [0.075, 0.095, 0.15, 0.95],
+                    [0.025, 0.032, 0.06, 0.95],
+                );
+                ctx.ui.rounded_outline_gradient(
+                    frame,
+                    frame_r,
+                    1.2,
+                    [0.86, 0.94, 1.0, 0.50],
+                    [0.50, 0.62, 0.90, 0.16],
+                );
                 let aspect = (*width as f32 / (*height).max(1) as f32).clamp(0.25, 4.0);
                 let pad = 12.0 * s;
                 let avail_w = (frame[2] - 2.0 * pad).max(10.0 * s);
@@ -5864,16 +6687,31 @@ impl StudioState {
                 if let Some(thumb) = thumbnail {
                     images.push(UiImage {
                         rect_px: thumb_rect,
-                        corner_radius_px: 6.0 * s,
+                        corner_radius_px: 11.0 * s,
                         width: thumb.width,
                         height: thumb.height,
                         rgba8: thumb.pixels,
                     });
-                    ctx.ui.outline(thumb_rect, [1.0, 1.0, 1.0, 0.30]);
+                    ctx.ui.rounded_outline_gradient(
+                        thumb_rect,
+                        11.0 * s,
+                        1.2,
+                        [1.0, 1.0, 1.0, 0.52],
+                        [1.0, 1.0, 1.0, 0.14],
+                    );
                 } else {
-                    ctx.ui.rect(thumb_rect, [0.10, 0.15, 0.24, 0.95]);
-                    ctx.ui
-                        .outline(thumb_rect, [ACCENT[0], ACCENT[1], ACCENT[2], 0.55]);
+                    ctx.ui.rounded_rect_gradient(
+                        thumb_rect,
+                        11.0 * s,
+                        [0.16, 0.24, 0.38, 0.95],
+                        [0.08, 0.11, 0.20, 0.95],
+                    );
+                    ctx.ui.rounded_outline(
+                        thumb_rect,
+                        11.0 * s,
+                        1.2,
+                        [ACCENT[0], ACCENT[1], ACCENT[2], 0.55],
+                    );
                     ctx.draw_text_clipped(
                         thumb_rect[0] + 8.0 * s,
                         thumb_rect[1] + 8.0 * s,
@@ -5886,9 +6724,9 @@ impl StudioState {
                 let caption = format!("{asset_id} · {width} × {height} px");
                 ctx.draw_text_clipped(
                     content[0],
-                    frame[1] + frame[3] + 6.0 * s,
-                    8.8 * s,
-                    EDITOR_DIM,
+                    frame[1] + frame[3] + 7.0 * s,
+                    9.6 * s,
+                    [0.78, 0.85, 0.96, 1.0],
                     &caption,
                     [
                         content[0],
@@ -5917,8 +6755,7 @@ impl StudioState {
                     content[2],
                     (content[3] * 0.64).max(60.0 * s),
                 ];
-                ctx.ui.rect(preview_area, [0.0, 0.0, 0.0, 0.38]);
-                ctx.ui.outline(preview_area, [1.0, 1.0, 1.0, 0.14]);
+                ctx.paint_inset(preview_area, 16.0 * s);
                 let pad = 8.0 * s;
                 let mut drew_frame = false;
                 if let Some(asset) = self.video_library.get(asset_id)
@@ -5939,12 +6776,18 @@ impl StudioState {
                     ];
                     images.push(UiImage {
                         rect_px: img_rect,
-                        corner_radius_px: 5.0 * s,
+                        corner_radius_px: 10.0 * s,
                         width: thumb.width,
                         height: thumb.height,
                         rgba8: thumb.rgba8,
                     });
-                    ctx.ui.outline(img_rect, [0.55, 0.86, 1.0, 0.60]);
+                    ctx.ui.rounded_outline_gradient(
+                        img_rect,
+                        10.0 * s,
+                        1.2,
+                        [0.88, 0.96, 1.0, 0.68],
+                        [0.42, 0.68, 1.0, 0.22],
+                    );
                     drew_frame = true;
                 }
                 if !drew_frame {
@@ -5971,43 +6814,71 @@ impl StudioState {
                     container,
                     codec
                 );
-                let badge_w = ctx.measure(&badge, 8.4 * s) + 12.0 * s;
+                let badge_w = ctx.measure(&badge, 9.0 * s) + 16.0 * s;
                 let badge_rect = [
-                    preview_area[0] + preview_area[2] - badge_w - 6.0 * s,
-                    preview_area[1] + 6.0 * s,
+                    preview_area[0] + preview_area[2] - badge_w - 8.0 * s,
+                    preview_area[1] + 8.0 * s,
                     badge_w,
-                    16.0 * s,
+                    18.0 * s,
                 ];
-                ctx.ui.rect(badge_rect, [0.0, 0.0, 0.0, 0.62]);
-                ctx.ui.outline(badge_rect, [1.0, 0.86, 0.42, 0.55]);
+                ctx.ui.rounded_rect_gradient(
+                    badge_rect,
+                    9.0 * s,
+                    [0.10, 0.08, 0.03, 0.78],
+                    [0.04, 0.03, 0.01, 0.78],
+                );
+                ctx.ui.rounded_outline_gradient(
+                    badge_rect,
+                    9.0 * s,
+                    1.0,
+                    [1.0, 0.90, 0.58, 0.72],
+                    [1.0, 0.74, 0.30, 0.28],
+                );
                 ctx.draw_text_clipped(
-                    badge_rect[0] + 6.0 * s,
-                    badge_rect[1] + 2.4 * s,
-                    8.4 * s,
-                    [1.0, 0.92, 0.68, 0.98],
+                    badge_rect[0] + 8.0 * s,
+                    badge_rect[1] + (badge_rect[3] - 9.0 * s * 1.25) * 0.5,
+                    9.0 * s,
+                    [1.0, 0.94, 0.72, 1.0],
                     &badge,
                     badge_rect,
                 );
                 // Transport bar under the preview.
                 let bar = [
                     content[0],
-                    preview_area[1] + preview_area[3] + 6.0 * s,
+                    preview_area[1] + preview_area[3] + 8.0 * s,
                     content[2],
-                    7.0 * s,
+                    6.0 * s,
                 ];
-                ctx.ui.rect(bar, [0.0, 0.0, 0.0, 0.45]);
-                ctx.ui
-                    .rect([bar[0], bar[1], bar[2] * progress, bar[3]], ACCENT_FILL);
-                ctx.ui.outline(bar, [1.0, 1.0, 1.0, 0.18]);
-                let head_x = bar[0] + bar[2] * progress;
-                ctx.ui.rect(
-                    [
-                        head_x - 1.0 * s,
-                        bar[1] - 2.0 * s,
-                        2.0 * s,
-                        bar[3] + 4.0 * s,
-                    ],
-                    ACCENT,
+                ctx.ui.rounded_rect(bar, 3.0 * s, [0.0, 0.0, 0.0, 0.46]);
+                ctx.ui.rounded_outline_gradient(
+                    bar,
+                    3.0 * s,
+                    1.0,
+                    [0.0, 0.0, 0.0, 0.45],
+                    [1.0, 1.0, 1.0, 0.22],
+                );
+                if progress > 0.005 {
+                    ctx.ui.push_clip(bar);
+                    ctx.ui.rounded_rect_gradient(
+                        [bar[0], bar[1], (bar[2] * progress).max(bar[3]), bar[3]],
+                        3.0 * s,
+                        [0.60, 0.90, 1.0, 1.0],
+                        [0.20, 0.54, 1.0, 1.0],
+                    );
+                    ctx.ui.pop_clip();
+                }
+                let head_x =
+                    (bar[0] + bar[2] * progress).clamp(bar[0] + 4.5 * s, bar[0] + bar[2] - 4.5 * s);
+                ctx.ui.circle(
+                    [head_x, bar[1] + 3.0 * s + 1.0 * s],
+                    5.4 * s,
+                    [0.0, 0.0, 0.0, 0.35],
+                );
+                ctx.ui.circle_gradient(
+                    [head_x, bar[1] + 3.0 * s],
+                    6.0 * s,
+                    [1.0; 4],
+                    [0.80, 0.87, 0.97, 1.0],
                 );
                 // Clickable filmstrip beneath the preview.
                 let strip_y = bar[1] + bar[3] + 8.0 * s;
@@ -6038,36 +6909,42 @@ impl StudioState {
                     };
                     let hovered = rect_contains(rect, ctx.pointer);
                     let clicked = ctx.try_press(0x2B00 + tile as u32, hovered);
-                    ctx.ui.rect(rect, [0.0, 0.0, 0.0, 0.34]);
+                    let tile_r = 9.0 * s;
+                    if selected_bucket {
+                        ctx.ui
+                            .rounded_shadow(rect, tile_r, 6.0 * s, 2.0, [0.22, 0.58, 1.0, 0.38]);
+                    }
+                    ctx.ui.rounded_rect(rect, tile_r, [0.0, 0.0, 0.0, 0.36]);
                     if let Some(asset) = self.video_library.get(asset_id) {
                         let target_w = (tile_w.round() as u32).clamp(16, 160);
                         let target_h = (thumb_h.round() as u32).clamp(9, 120);
                         if let Some(thumb) = asset.thumbnail_fill(sample, target_w, target_h) {
                             images.push(UiImage {
                                 rect_px: rect,
-                                corner_radius_px: 3.0 * s,
+                                corner_radius_px: tile_r,
                                 width: thumb.width,
                                 height: thumb.height,
                                 rgba8: thumb.rgba8,
                             });
                         }
                     }
-                    ctx.ui.outline(
-                        rect,
-                        if selected_bucket {
-                            ACCENT
-                        } else if hovered {
-                            [1.0, 1.0, 1.0, 0.55]
-                        } else {
-                            [1.0, 1.0, 1.0, 0.18]
-                        },
-                    );
+                    if selected_bucket {
+                        ctx.ui.rounded_outline(rect, tile_r, 1.8, ACCENT);
+                    } else {
+                        ctx.ui.rounded_outline_gradient(
+                            rect,
+                            tile_r,
+                            1.0,
+                            [1.0, 1.0, 1.0, if hovered { 0.72 } else { 0.42 }],
+                            [1.0, 1.0, 1.0, 0.12],
+                        );
+                    }
                     let label = format!("{}", sample + 1);
                     ctx.draw_text_clipped(
-                        rect[0] + 4.0 * s,
-                        rect[1] + rect[3] - 11.0 * s,
-                        7.6 * s,
-                        [0.95, 0.98, 1.0, 0.96],
+                        rect[0] + 5.0 * s,
+                        rect[1] + rect[3] - 13.0 * s,
+                        8.4 * s,
+                        [0.98, 0.99, 1.0, 1.0],
                         &label,
                         rect,
                     );
@@ -6092,9 +6969,11 @@ impl StudioState {
                     let t = ring as f32 / 3.0;
                     let rr = 0.35 + t * 0.65;
                     let y = center[1] + radius_y * 0.9 * rr;
-                    ctx.ui.rect(
-                        [center[0] - radius_x * rr, y, radius_x * 2.0 * rr, 1.0],
-                        [1.0, 1.0, 1.0, 0.10 - t * 0.02],
+                    ctx.ui.rounded_rect_gradient(
+                        [center[0] - radius_x * rr, y, radius_x * 2.0 * rr, 1.2],
+                        0.6,
+                        [1.0, 1.0, 1.0, 0.20 - t * 0.04],
+                        [1.0, 1.0, 1.0, 0.02],
                     );
                 }
                 let spin = self.time_s * 0.35;
@@ -6152,54 +7031,51 @@ impl StudioState {
                     let x = center[0] + bx * radius_x;
                     let y = center[1] + by * radius_y - 6.0 * s;
                     let extent = size * 2.2 * s;
-                    ctx.ui.rect(
-                        [x - extent, y - extent, extent * 2.0, extent * 2.0],
-                        [color[0], color[1], color[2], 0.11],
-                    );
-                    ctx.ui.rect(
+                    ctx.ui
+                        .circle([x, y], extent * 1.55, [color[0], color[1], color[2], 0.08]);
+                    ctx.ui
+                        .circle([x, y], extent * 1.05, [color[0], color[1], color[2], 0.16]);
+                    ctx.ui
+                        .circle([x, y], extent * 0.62, [color[0], color[1], color[2], 0.34]);
+                    ctx.ui
+                        .circle([x, y + extent * 0.12], extent * 0.36, [0.0, 0.0, 0.0, 0.32]);
+                    ctx.ui.circle_gradient(
+                        [x, y],
+                        extent * 0.36,
                         [
-                            x - extent * 0.62,
-                            y - extent * 0.62,
-                            extent * 1.24,
-                            extent * 1.24,
+                            (color[0] * 0.55 + 0.45).min(1.0),
+                            (color[1] * 0.55 + 0.45).min(1.0),
+                            (color[2] * 0.55 + 0.45).min(1.0),
+                            1.0,
                         ],
-                        [color[0], color[1], color[2], 0.26],
-                    );
-                    ctx.ui.rect(
-                        [
-                            x - extent * 0.34,
-                            y - extent * 0.34,
-                            extent * 0.68,
-                            extent * 0.68,
-                        ],
-                        [color[0], color[1], color[2], 0.96],
+                        [color[0] * 0.72, color[1] * 0.72, color[2] * 0.78, 1.0],
                     );
                 }
                 let title = format!("{} · {}", stage.label_cn(), stage.label_en());
                 ctx.draw_text_clipped(
                     content[0],
-                    content[1] + content[3] - 30.0 * s,
-                    9.2 * s,
-                    EDITOR_TEXT,
+                    content[1] + content[3] - 36.0 * s,
+                    10.4 * s,
+                    [0.99, 0.995, 1.0, 1.0],
                     &title,
                     [
                         content[0],
-                        content[1] + content[3] - 32.0 * s,
+                        content[1] + content[3] - 38.0 * s,
                         content[2],
-                        12.0 * s,
+                        14.0 * s,
                     ],
                 );
-                let mut line_y = content[1] + content[3] - 17.0 * s;
-                for line in wrap_text(ctx, stage.description_cn(), 8.2 * s, content[2], 2) {
+                let mut line_y = content[1] + content[3] - 20.0 * s;
+                for line in wrap_text(ctx, stage.description_cn(), 9.2 * s, content[2], 2) {
                     ctx.draw_text_clipped(
                         content[0],
                         line_y,
-                        8.2 * s,
-                        EDITOR_DIM,
+                        9.2 * s,
+                        [0.80, 0.87, 0.97, 1.0],
                         &line,
-                        [content[0], line_y, content[2], 10.0 * s],
+                        [content[0], line_y, content[2], 12.0 * s],
                     );
-                    line_y += 10.0 * s;
+                    line_y += 11.5 * s;
                 }
             }
         }
@@ -6994,6 +7870,17 @@ fn paint_hall_component_widget(
         ComponentState::Error => ([0.30, 0.07, 0.08, 0.50], [1.0, 0.42, 0.42, 0.95], 0.95),
         ComponentState::Selected => ([ACCENT[0], ACCENT[1], ACCENT[2], 0.30], ACCENT, 1.0),
     };
+    let lift = |color: [f32; 4], amount: f32| -> [f32; 4] {
+        [
+            (color[0] + amount).min(1.0),
+            (color[1] + amount).min(1.0),
+            (color[2] + amount).min(1.0),
+            color[3],
+        ]
+    };
+    let dim_color = |color: [f32; 4]| -> [f32; 4] {
+        [color[0] * 0.62, color[1] * 0.62, color[2] * 0.70, color[3]]
+    };
     let pad_x = (rect[2] * 0.14).max(6.0 * s);
     let inner_x = rect[0] + pad_x;
     let inner_w = (rect[2] - 2.0 * pad_x).max(12.0 * s);
@@ -7004,18 +7891,23 @@ fn paint_hall_component_widget(
     } else {
         0.0
     };
-    let content = [0.92, 0.96, 1.0, content_alpha];
+    let content = [0.96, 0.98, 1.0, content_alpha];
     let dim = [0.80, 0.86, 0.95, content_alpha * 0.85];
     if state == ComponentState::Focus {
         let ring = [
-            inner_x - 3.0 * s,
-            inner_y - 3.0 * s,
-            inner_w + 6.0 * s,
-            inner_h + 6.0 * s,
+            inner_x - 4.0 * s,
+            inner_y - 4.0 * s,
+            inner_w + 8.0 * s,
+            inner_h + 8.0 * s,
         ];
-        ctx.ui.rect(ring, [ACCENT[0], ACCENT[1], ACCENT[2], 0.10]);
         ctx.ui
-            .outline(ring, [ACCENT[0], ACCENT[1], ACCENT[2], 0.55]);
+            .rounded_rect(ring, 12.0 * s, [ACCENT[0], ACCENT[1], ACCENT[2], 0.12]);
+        ctx.ui.rounded_outline(
+            ring,
+            12.0 * s,
+            1.6 * s,
+            [ACCENT[0], ACCENT[1], ACCENT[2], 0.72],
+        );
     }
     match component {
         ComponentId::Button => {
@@ -7027,22 +7919,67 @@ fn paint_hall_component_widget(
                 w,
                 h,
             ];
-            ctx.ui.rect(b, fill);
-            ctx.ui.outline(b, outline);
+            let r = h * 0.44;
+            if state != ComponentState::Disabled {
+                let glow = if state == ComponentState::Selected || state == ComponentState::Focus {
+                    [ACCENT[0], ACCENT[1], ACCENT[2], 0.36]
+                } else {
+                    [0.0, 0.0, 0.0, 0.32]
+                };
+                ctx.ui.rounded_shadow(
+                    b,
+                    r,
+                    if state == ComponentState::Pressed {
+                        3.0 * s
+                    } else {
+                        6.0 * s
+                    },
+                    if state == ComponentState::Pressed {
+                        0.6
+                    } else {
+                        1.8 * s
+                    },
+                    glow,
+                );
+            }
+            ctx.ui
+                .rounded_rect_gradient(b, r, lift(fill, 0.09), dim_color(fill));
+            ctx.ui.rounded_rect_gradient(
+                [
+                    b[0] + r * 0.55,
+                    b[1] + 1.0 * s,
+                    (b[2] - r * 1.1).max(1.0),
+                    (b[3] * 0.42).max(1.0),
+                ],
+                r * 0.55,
+                [
+                    1.0,
+                    1.0,
+                    1.0,
+                    if state == ComponentState::Disabled {
+                        0.03
+                    } else {
+                        0.20
+                    },
+                ],
+                [1.0, 1.0, 1.0, 0.0],
+            );
+            ctx.ui
+                .rounded_outline_gradient(b, r, 1.2 * s, lift(outline, 0.18), dim_color(outline));
             let label = if has_font { "确认操作" } else { "ACTION" };
-            let tw = ctx.measure(label, 8.6 * s);
+            let tw = ctx.measure(label, 10.4 * s);
             ctx.draw_text_clipped(
                 b[0] + (b[2] - tw).max(0.0) * 0.5,
-                b[1] + (b[3] - 8.6 * s * 1.25) * 0.5,
-                8.6 * s,
+                b[1] + (b[3] - 10.4 * s * 1.25) * 0.5,
+                10.4 * s,
                 content,
                 label,
                 b,
             );
         }
         ComponentId::Toggle => {
-            let w = inner_w * 0.56;
-            let h = (inner_h * 0.42).max(10.0 * s);
+            let w = inner_w * 0.58;
+            let h = (inner_h * 0.46).max(11.0 * s);
             let track = [
                 inner_x + (inner_w - w) * 0.5,
                 inner_y + (inner_h - h) * 0.5 + pressed_dy,
@@ -7053,57 +7990,128 @@ fn paint_hall_component_widget(
                 state,
                 ComponentState::Selected | ComponentState::Focus | ComponentState::Hover
             );
-            ctx.ui.rect(
-                track,
-                if on {
-                    [ACCENT[0], ACCENT[1], ACCENT[2], 0.55]
-                } else {
-                    fill
-                },
-            );
-            ctx.ui.outline(track, outline);
-            let knob = h * 0.72;
-            let kx = if on {
-                track[0] + w - knob - h * 0.14
+            let r = h * 0.5;
+            if on {
+                ctx.ui.rounded_shadow(
+                    track,
+                    r,
+                    5.0 * s,
+                    1.2,
+                    [ACCENT[0], ACCENT[1], ACCENT[2], 0.34],
+                );
+                ctx.ui.rounded_rect_gradient(
+                    track,
+                    r,
+                    [0.54, 0.86, 1.0, 0.96],
+                    [0.18, 0.50, 1.0, 0.94],
+                );
             } else {
-                track[0] + h * 0.14
+                ctx.ui
+                    .rounded_rect_gradient(track, r, lift(fill, 0.04), dim_color(fill));
+            }
+            ctx.ui.rounded_outline_gradient(
+                track,
+                r,
+                1.1 * s,
+                lift(outline, 0.16),
+                dim_color(outline),
+            );
+            let knob = h * 0.76;
+            let kx = if on {
+                track[0] + w - knob - h * 0.12
+            } else {
+                track[0] + h * 0.12
             };
-            ctx.ui.rect(
-                [kx, track[1] + (h - knob) * 0.5, knob, knob],
-                [0.96, 0.98, 1.0, content_alpha],
+            let center = [kx + knob * 0.5, track[1] + h * 0.5];
+            ctx.ui.circle(
+                [center[0], center[1] + 1.0 * s],
+                knob * 0.5 + 0.3 * s,
+                [0.0, 0.0, 0.0, 0.34],
+            );
+            ctx.ui.circle_gradient(
+                center,
+                knob * 0.5,
+                [1.0, 1.0, 1.0, content_alpha.max(0.5)],
+                [0.80, 0.86, 0.96, content_alpha.max(0.5)],
             );
         }
         ComponentId::Slider => {
             let track_y = inner_y + inner_h * 0.5 + pressed_dy;
-            let track_h = 3.0 * s;
+            let track_h = 4.6 * s;
             let track = [inner_x, track_y - track_h * 0.5, inner_w, track_h];
-            ctx.ui.rect(track, [0.0, 0.0, 0.0, 0.42]);
+            let tr = track_h * 0.5;
+            ctx.ui
+                .rounded_rect_gradient(track, tr, [0.0, 0.0, 0.0, 0.46], [0.0, 0.0, 0.0, 0.26]);
+            ctx.ui.rounded_outline_gradient(
+                track,
+                tr,
+                1.0,
+                [0.0, 0.0, 0.0, 0.42],
+                [1.0, 1.0, 1.0, 0.22],
+            );
             let fraction = match state {
                 ComponentState::Error => 0.28,
                 ComponentState::Selected => 1.0,
                 _ => 0.62,
             };
-            ctx.ui.rect(
-                [track[0], track[1], inner_w * fraction, track_h],
-                if state == ComponentState::Error {
-                    [1.0, 0.42, 0.42, 0.95]
-                } else {
-                    outline
-                },
+            let (top, bottom) = if state == ComponentState::Error {
+                ([1.0, 0.62, 0.56, 1.0], [1.0, 0.32, 0.32, 1.0])
+            } else {
+                (
+                    [outline[0] * 0.6 + 0.35, outline[1] * 0.6 + 0.30, 1.0, 1.0],
+                    [outline[0] * 0.82, outline[1] * 0.82, outline[2], 1.0],
+                )
+            };
+            if fraction > 0.01 {
+                ctx.ui.push_clip(track);
+                ctx.ui.rounded_rect_gradient(
+                    [
+                        track[0],
+                        track[1],
+                        (inner_w * fraction).max(track_h),
+                        track_h,
+                    ],
+                    tr,
+                    top,
+                    bottom,
+                );
+                ctx.ui.pop_clip();
+            }
+            let knob = (inner_h * 0.46).clamp(8.0 * s, 16.0 * s);
+            let kx = (inner_x + inner_w * fraction)
+                .clamp(track[0] + knob * 0.5, track[0] + inner_w - knob * 0.5);
+            let center = [kx, track_y];
+            ctx.ui.circle(
+                [center[0], center[1] + 1.2 * s],
+                knob * 0.5 + 0.4 * s,
+                [0.0, 0.0, 0.0, 0.38],
             );
-            let knob = (inner_h * 0.44).clamp(8.0 * s, 16.0 * s);
-            let kx = inner_x + inner_w * fraction - knob * 0.5;
-            ctx.ui.rect(
-                [kx, track_y - knob * 0.5, knob, knob],
-                [0.96, 0.98, 1.0, content_alpha],
+            ctx.ui.circle_gradient(
+                center,
+                knob * 0.5,
+                [1.0, 1.0, 1.0, content_alpha.max(0.45)],
+                [0.80, 0.86, 0.96, content_alpha.max(0.45)],
             );
-            ctx.ui
-                .outline([kx, track_y - knob * 0.5, knob, knob], outline);
+            if state == ComponentState::Focus {
+                ctx.ui.circle(
+                    center,
+                    knob * 0.5 + 3.2 * s,
+                    [ACCENT[0], ACCENT[1], ACCENT[2], 0.24],
+                );
+            }
         }
         ComponentId::Input => {
             let box_rect = [inner_x, inner_y + pressed_dy, inner_w, inner_h];
-            ctx.ui.rect(box_rect, fill);
-            ctx.ui.outline(box_rect, outline);
+            let r = (inner_h * 0.30).clamp(6.0 * s, 11.0 * s);
+            ctx.ui
+                .rounded_rect_gradient(box_rect, r, lift(fill, 0.04), dim_color(fill));
+            ctx.ui.rounded_outline_gradient(
+                box_rect,
+                r,
+                1.2 * s,
+                lift(outline, 0.16),
+                dim_color(outline),
+            );
             let label = if state == ComponentState::Error {
                 if has_font { "格式错误" } else { "INVALID" }
             } else if has_font {
@@ -7112,11 +8120,11 @@ fn paint_hall_component_widget(
                 "TEXT INPUT"
             };
             ctx.draw_text_clipped(
-                box_rect[0] + 6.0 * s,
-                box_rect[1] + (box_rect[3] - 8.2 * s * 1.25) * 0.5,
-                8.2 * s,
+                box_rect[0] + 7.0 * s,
+                box_rect[1] + (box_rect[3] - 10.2 * s * 1.25) * 0.5,
+                10.2 * s,
                 if state == ComponentState::Error {
-                    [1.0, 0.72, 0.72, 1.0]
+                    [1.0, 0.76, 0.76, 1.0]
                 } else {
                     dim
                 },
@@ -7124,17 +8132,34 @@ fn paint_hall_component_widget(
                 box_rect,
             );
             if state == ComponentState::Focus {
-                let tw = ctx.measure(label, 8.2 * s);
+                let tw = ctx.measure(label, 10.2 * s);
                 let cx =
-                    (box_rect[0] + 8.0 * s + tw + 2.0 * s).min(box_rect[0] + box_rect[2] - 6.0 * s);
-                ctx.ui.rect(
-                    [cx, box_rect[1] + 4.0 * s, 1.4 * s, box_rect[3] - 8.0 * s],
+                    (box_rect[0] + 9.0 * s + tw + 2.0 * s).min(box_rect[0] + box_rect[2] - 7.0 * s);
+                ctx.ui.rounded_rect(
+                    [cx, box_rect[1] + 4.0 * s, 1.6 * s, box_rect[3] - 8.0 * s],
+                    0.8 * s,
                     ACCENT,
                 );
             }
         }
         ComponentId::Segmented => {
-            let seg_w = inner_w / 3.0;
+            let container = [inner_x, inner_y + pressed_dy, inner_w, inner_h];
+            let r = (inner_h * 0.32).clamp(6.0 * s, 11.0 * s);
+            ctx.ui.rounded_rect_gradient(
+                container,
+                r,
+                [0.0, 0.0, 0.0, 0.36],
+                [0.0, 0.0, 0.0, 0.20],
+            );
+            ctx.ui.rounded_outline_gradient(
+                container,
+                r,
+                1.0,
+                [0.0, 0.0, 0.0, 0.42],
+                [1.0, 1.0, 1.0, 0.22],
+            );
+            let pad = 2.0 * s;
+            let seg_w = (inner_w - pad * 2.0) / 3.0;
             let active = match state {
                 ComponentState::Selected => 2,
                 ComponentState::Error => 0,
@@ -7142,33 +8167,29 @@ fn paint_hall_component_widget(
             };
             for index in 0..3 {
                 let seg = [
-                    inner_x + index as f32 * seg_w + 1.0 * s,
-                    inner_y + pressed_dy,
-                    seg_w - 2.0 * s,
-                    inner_h,
+                    inner_x + pad + index as f32 * seg_w,
+                    inner_y + pad + pressed_dy,
+                    seg_w,
+                    (inner_h - pad * 2.0).max(4.0),
                 ];
-                ctx.ui.rect(
-                    seg,
-                    if index == active && state != ComponentState::Disabled {
-                        fill
-                    } else {
-                        [1.0, 1.0, 1.0, 0.03]
-                    },
-                );
-                ctx.ui.outline(
-                    seg,
-                    if index == active {
-                        outline
-                    } else {
-                        [1.0, 1.0, 1.0, 0.15]
-                    },
-                );
+                let seg_r = (seg[3] * 0.45).max(2.0 * s);
+                if index == active && state != ComponentState::Disabled {
+                    ctx.ui
+                        .rounded_rect_gradient(seg, seg_r, lift(fill, 0.14), dim_color(fill));
+                    ctx.ui.rounded_outline_gradient(
+                        seg,
+                        seg_r,
+                        1.0,
+                        lift(outline, 0.16),
+                        dim_color(outline),
+                    );
+                }
                 let label = ["A", "B", "C"][index];
-                let tw = ctx.measure(label, 8.2 * s);
+                let tw = ctx.measure(label, 9.6 * s);
                 ctx.draw_text_clipped(
                     seg[0] + (seg[2] - tw).max(0.0) * 0.5,
-                    seg[1] + (seg[3] - 8.2 * s * 1.25) * 0.5,
-                    8.2 * s,
+                    seg[1] + (seg[3] - 9.6 * s * 1.25) * 0.5,
+                    9.6 * s,
                     if index == active { content } else { dim },
                     label,
                     seg,
@@ -7177,58 +8198,89 @@ fn paint_hall_component_widget(
         }
         ComponentId::Card => {
             let card = [inner_x, inner_y + pressed_dy, inner_w, inner_h];
-            ctx.ui.rect(card, fill);
-            ctx.ui.outline(card, outline);
-            ctx.ui.rect(
-                [
-                    card[0] + 6.0 * s,
-                    card[1] + 6.0 * s,
-                    card[2] * 0.42,
-                    3.0 * s,
-                ],
-                content,
+            let r = (inner_h * 0.26).clamp(7.0 * s, 13.0 * s);
+            ctx.ui
+                .rounded_shadow(card, r, 5.0 * s, 1.8 * s, [0.0, 0.0, 0.0, 0.30]);
+            ctx.ui
+                .rounded_rect_gradient(card, r, lift(fill, 0.06), dim_color(fill));
+            ctx.ui.rounded_outline_gradient(
+                card,
+                r,
+                1.1 * s,
+                lift(outline, 0.14),
+                dim_color(outline),
             );
-            ctx.ui.rect(
+            ctx.ui.rounded_rect_gradient(
                 [
-                    card[0] + 6.0 * s,
-                    card[1] + 12.0 * s,
-                    card[2] * 0.68,
-                    2.0 * s,
+                    card[0] + 7.0 * s,
+                    card[1] + 7.0 * s,
+                    card[2] * 0.42,
+                    3.4 * s,
                 ],
+                1.7 * s,
+                [content[0], content[1], content[2], content_alpha],
+                [content[0], content[1], content[2], content_alpha * 0.42],
+            );
+            ctx.ui.rounded_rect(
+                [
+                    card[0] + 7.0 * s,
+                    card[1] + 14.0 * s,
+                    card[2] * 0.66,
+                    2.4 * s,
+                ],
+                1.2 * s,
                 dim,
             );
-            ctx.ui.rect(
+            ctx.ui.rounded_rect(
                 [
-                    card[0] + 6.0 * s,
-                    card[1] + 16.0 * s,
-                    card[2] * 0.54,
-                    2.0 * s,
+                    card[0] + 7.0 * s,
+                    card[1] + 19.0 * s,
+                    card[2] * 0.50,
+                    2.2 * s,
                 ],
+                1.1 * s,
                 [dim[0], dim[1], dim[2], dim[3] * 0.7],
             );
-            let dot = 6.0 * s;
-            ctx.ui.rect(
-                [
-                    card[0] + card[2] - dot - 6.0 * s,
-                    card[1] + 6.0 * s,
-                    dot,
-                    dot,
-                ],
-                outline,
+            let dot = 7.4 * s;
+            let dot_c = [
+                card[0] + card[2] - dot * 0.5 - 8.0 * s,
+                card[1] + 8.0 * s + dot * 0.5,
+            ];
+            ctx.ui.circle(
+                [dot_c[0], dot_c[1] + 0.8 * s],
+                dot * 0.5 + 0.2 * s,
+                [0.0, 0.0, 0.0, 0.30],
+            );
+            ctx.ui.circle_gradient(
+                dot_c,
+                dot * 0.5,
+                lift(outline, 0.25),
+                [outline[0], outline[1], outline[2], outline[3]],
             );
         }
         ComponentId::Progress => {
-            let bar_h = (inner_h * 0.34).max(7.0 * s);
+            let bar_h = (inner_h * 0.38).max(8.0 * s);
             let bar_y = inner_y + (inner_h - bar_h) * 0.5 + pressed_dy;
             let track = [inner_x, bar_y, inner_w, bar_h];
-            ctx.ui.rect(track, [0.0, 0.0, 0.0, 0.42]);
+            let r = bar_h * 0.5;
+            ctx.ui
+                .rounded_rect_gradient(track, r, [0.0, 0.0, 0.0, 0.46], [0.0, 0.0, 0.0, 0.26]);
+            ctx.ui.rounded_outline_gradient(
+                track,
+                r,
+                1.0,
+                [0.0, 0.0, 0.0, 0.42],
+                [1.0, 1.0, 1.0, 0.24],
+            );
             if state == ComponentState::Loading {
-                let seg = inner_w * 0.30;
+                let seg = inner_w * 0.32;
                 let start = (phase.fract()) * (inner_w + seg) - seg;
                 ctx.ui.push_clip(track);
-                ctx.ui.rect(
+                ctx.ui.rounded_rect_gradient(
                     [inner_x + start, bar_y, seg, bar_h],
-                    [ACCENT[0], ACCENT[1], ACCENT[2], 0.9],
+                    r,
+                    [0.64, 0.90, 1.0, 1.0],
+                    [0.20, 0.54, 1.0, 1.0],
                 );
                 ctx.ui.pop_clip();
             } else {
@@ -7238,57 +8290,96 @@ fn paint_hall_component_widget(
                     ComponentState::Disabled => 0.45,
                     _ => 0.68,
                 };
-                ctx.ui.rect(
-                    [inner_x, bar_y, inner_w * fraction, bar_h],
-                    if state == ComponentState::Error {
-                        [1.0, 0.42, 0.42, 0.95]
-                    } else {
-                        outline
-                    },
+                let (top, bottom) = if state == ComponentState::Error {
+                    ([1.0, 0.62, 0.56, 1.0], [1.0, 0.32, 0.32, 0.96])
+                } else {
+                    (
+                        [outline[0] * 0.6 + 0.35, outline[1] * 0.6 + 0.28, 1.0, 1.0],
+                        [outline[0] * 0.82, outline[1] * 0.82, outline[2], 0.98],
+                    )
+                };
+                ctx.ui.push_clip(track);
+                ctx.ui.rounded_rect_gradient(
+                    [inner_x, bar_y, (inner_w * fraction).max(bar_h), bar_h],
+                    r,
+                    top,
+                    bottom,
                 );
+                ctx.ui.pop_clip();
             }
-            ctx.ui.outline(track, [1.0, 1.0, 1.0, 0.14]);
         }
         ComponentId::Toast => {
             let toast = [inner_x, inner_y + pressed_dy, inner_w, inner_h];
-            ctx.ui.rect(toast, fill);
-            ctx.ui.outline(toast, outline);
-            let dot = (toast[3] * 0.42).clamp(5.0 * s, 10.0 * s);
+            let r = (inner_h * 0.30).clamp(7.0 * s, 12.0 * s);
+            ctx.ui
+                .rounded_shadow(toast, r, 5.0 * s, 1.8 * s, [0.0, 0.0, 0.0, 0.32]);
+            ctx.ui
+                .rounded_rect_gradient(toast, r, lift(fill, 0.05), dim_color(fill));
+            ctx.ui.rounded_outline_gradient(
+                toast,
+                r,
+                1.1 * s,
+                lift(outline, 0.14),
+                dim_color(outline),
+            );
+            let dot = (toast[3] * 0.44).clamp(6.0 * s, 11.0 * s);
             let dot_color = match state {
                 ComponentState::Error => [1.0, 0.42, 0.42, 1.0],
                 ComponentState::Selected => ACCENT,
                 _ => [0.45, 0.92, 0.68, 1.0],
             };
-            ctx.ui.rect(
+            let dc = [
+                toast[0] + 7.0 * s + dot * 0.5,
+                toast[1] + (toast[3] - dot) * 0.5 + dot * 0.5,
+            ];
+            ctx.ui.circle(
+                dc,
+                dot * 0.5 + 2.4 * s,
+                [dot_color[0], dot_color[1], dot_color[2], 0.22],
+            );
+            ctx.ui.circle_gradient(
+                dc,
+                dot * 0.5,
                 [
-                    toast[0] + 6.0 * s,
-                    toast[1] + (toast[3] - dot) * 0.5,
-                    dot,
-                    dot,
+                    (dot_color[0] + 0.25).min(1.0),
+                    (dot_color[1] + 0.25).min(1.0),
+                    (dot_color[2] + 0.25).min(1.0),
+                    1.0,
                 ],
                 dot_color,
             );
-            if state == ComponentState::Loading {
-                let spinner = [
-                    toast[0] + toast[2] - 14.0 * s,
-                    toast[1] + (toast[3] - 7.0 * s) * 0.5,
-                    7.0 * s,
-                    7.0 * s,
-                ];
-                ctx.ui
-                    .outline(spinner, [ACCENT[0], ACCENT[1], ACCENT[2], 0.9]);
-            }
+            let bar_x = dc[0] + dot * 0.5 + 6.0 * s;
+            let bar_w = (toast[0] + toast[2] - bar_x - 22.0 * s).max(8.0 * s);
+            ctx.ui.rounded_rect(
+                [bar_x, toast[1] + toast[3] * 0.36, bar_w, 3.0 * s],
+                1.5 * s,
+                [content[0], content[1], content[2], content_alpha * 0.92],
+            );
+            ctx.ui.rounded_rect(
+                [bar_x, toast[1] + toast[3] * 0.60, bar_w * 0.62, 2.4 * s],
+                1.2 * s,
+                [dim[0], dim[1], dim[2], dim[3] * 0.72],
+            );
         }
     }
-    if state == ComponentState::Loading && component != ComponentId::Progress {
-        let spin = (phase.fract() * 4.0).floor() as usize;
-        let tick = 5.0 * s;
-        let cx = inner_x + inner_w - tick * 2.2;
-        let cy = inner_y + tick * 0.2 + pressed_dy;
-        ctx.ui.rect(
-            [cx + spin as f32 * tick * 0.55, cy, tick * 0.55, tick * 0.55],
-            [ACCENT[0], ACCENT[1], ACCENT[2], 0.95],
-        );
+    if state == ComponentState::Loading {
+        let spin = phase.fract() * std::f32::consts::TAU;
+        if component == ComponentId::Progress {
+            // The sliding bar already communicates progress.
+        } else {
+            let r = 5.4 * s;
+            let center = [rect[0] + rect[2] - pad_x - r, rect[1] + rect[3] * 0.22];
+            ctx.ui
+                .circle(center, r, [ACCENT[0], ACCENT[1], ACCENT[2], 0.22]);
+            ctx.ui.circle(
+                [
+                    center[0] + spin.cos() * r * 0.9,
+                    center[1] + spin.sin() * r * 0.9,
+                ],
+                r * 0.42,
+                [ACCENT[0] + 0.22, ACCENT[1] + 0.12, 1.0, 0.98],
+            );
+        }
     }
 }
 
@@ -7300,33 +8391,51 @@ fn paint_hall_waveform(
     s: f32,
 ) {
     let mid = rect[1] + rect[3] * 0.5;
-    let half = rect[3] * 0.44;
-    ctx.ui
-        .rect([rect[0], mid - 0.75, rect[2], 1.5], [1.0, 1.0, 1.0, 0.12]);
+    let half = rect[3] * 0.30;
+    ctx.ui.rounded_rect_gradient(
+        [rect[0], mid - 1.0, rect[2], 2.0],
+        1.0,
+        [1.0, 1.0, 1.0, 0.22],
+        [1.0, 1.0, 1.0, 0.06],
+    );
     if peaks.is_empty() {
         return;
     }
-    let count = ((rect[2] / (3.2 * s)).floor() as usize).clamp(12, 160);
-    let bar_w = (rect[2] / count as f32 * 0.56).max(1.2);
+    let count = ((rect[2] / (5.6 * s)).floor() as usize).clamp(12, 110);
+    let slot = rect[2] / count as f32;
+    let bar_w = (slot * 0.50).max(1.8 * s);
     for step in 0..count {
         let u = (step as f32 + 0.5) / count as f32;
         let index = ((u * peaks.len() as f32) as usize).min(peaks.len() - 1);
-        let amplitude = peaks.get(index).copied().unwrap_or(0.0).clamp(0.02, 1.0);
-        let hgt = (amplitude * half * 2.0).max(1.6 * s);
+        let raw = peaks.get(index).copied().unwrap_or(0.0).clamp(0.02, 1.0);
+        // Mild shaping and slightly tapered ends keep a constant-amplitude
+        // hum from reading as a solid rectangle.
+        let edge = (u * 14.0).min(1.0) * ((1.0 - u) * 14.0).min(1.0);
+        let amplitude = ((0.10 + raw * 0.90) * (0.35 + 0.65 * edge)).min(1.0);
+        let hgt = (amplitude * half * 2.0).max(2.2 * s);
         let played = progress > 0.0 && u <= progress;
-        let color = if played {
-            [ACCENT[0], ACCENT[1], ACCENT[2], 0.96]
-        } else {
-            [0.62, 0.86, 1.0, 0.50]
-        };
         let x = rect[0] + u * rect[2] - bar_w * 0.5;
-        ctx.ui.rect([x, mid - hgt * 0.5, bar_w, hgt], color);
+        let bar = [x, mid - hgt * 0.5, bar_w, hgt];
+        let r = (bar_w * 0.5).min(3.0 * s);
+        if played {
+            ctx.ui
+                .rounded_rect_gradient(bar, r, [0.20, 0.56, 1.0, 1.0], [0.025, 0.20, 0.90, 0.98]);
+        } else {
+            ctx.ui.rounded_rect_gradient(
+                bar,
+                r,
+                [0.16, 0.38, 0.92, 0.62],
+                [0.045, 0.16, 0.62, 0.46],
+            );
+        }
     }
     if progress > 0.0 {
         let px = rect[0] + progress.clamp(0.0, 1.0) * rect[2];
-        ctx.ui.rect(
-            [px - 0.9 * s, rect[1], 1.8 * s, rect[3]],
-            [1.0, 0.86, 0.42, 0.95],
+        ctx.ui.rounded_rect_gradient(
+            [px - 1.4 * s, rect[1], 2.8 * s, rect[3]],
+            1.4 * s,
+            [1.0, 0.86, 0.46, 1.0],
+            [1.0, 0.62, 0.16, 0.96],
         );
     }
 }
@@ -7734,9 +8843,9 @@ mod tests {
         let layout = stage_layout(800.0, 600.0);
         let s = layout.scale;
         let [x, y, w, h] = layout.top_bar;
-        let mode_h = 26.0 * s;
+        let mode_h = (26.0 * s).max(22.0);
         let my = y + (h - mode_h) * 0.5;
-        let modes_x = x + 94.0 * s;
+        let modes_x = x + if layout.width < 1000.0 { 98.0 } else { 132.0 } * s;
         let showcase_btn = [modes_x + 46.0 * s + 3.0 * s + 23.0 * s, my + mode_h * 0.5];
         let _ = frame(&mut state, showcase_btn, true, true, false, 0.0);
         let _ = frame(&mut state, showcase_btn, false, false, true, 0.0);

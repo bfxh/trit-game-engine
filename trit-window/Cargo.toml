@@ -5,32 +5,32 @@ edition = "2024"
 publish = false
 
 [dependencies]
-lssmj-assets = { git = "https://github.com/bfxh/LSSMJ.git", rev = "7a48c4d5fefd1c28f98a0001e2280a7a2d82f188" }
-lssmj-glass = { git = "https://github.com/bfxh/LSSMJ.git", rev = "7a48c4d5fefd1c28f98a0001e2280a7a2d82f188" }
-lssmj-scene-wgpu = { git = "https://github.com/bfxh/LSSMJ.git", rev = "7a48c4d5fefd1c28f98a0001e2280a7a2d82f188" }
-lssmj-ui = { git = "https://github.com/bfxh/LSSMJ.git", rev = "7a48c4d5fefd1c28f98a0001e2280a7a2d82f188" }
-lssmj-view = { git = "https://github.com/bfxh/LSSMJ.git", rev = "7a48c4d5fefd1c28f98a0001e2280a7a2d82f188" }
-trit-media = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
-trit-kernel = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
-trit-runtime = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
-trit-world = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
-trit-editor = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
-trit-input = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
-trit-scene = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
-trit-view-adapter = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
-trit-scene-runtime = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
-trit-save = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
-trit-replay = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
-trit-audio = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
-trit-audio-device = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
-trit-video = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
-trit-assets = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
-trit-cook = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+lssmj-assets = { git = "https://github.com/bfxh/LSSMJ.git", rev = "598da419e7c5649e8a74206b5b697f9f9108221a" }
+lssmj-glass = { git = "https://github.com/bfxh/LSSMJ.git", rev = "598da419e7c5649e8a74206b5b697f9f9108221a" }
+lssmj-scene-wgpu = { git = "https://github.com/bfxh/LSSMJ.git", rev = "598da419e7c5649e8a74206b5b697f9f9108221a" }
+lssmj-ui = { git = "https://github.com/bfxh/LSSMJ.git", rev = "598da419e7c5649e8a74206b5b697f9f9108221a" }
+lssmj-view = { git = "https://github.com/bfxh/LSSMJ.git", rev = "598da419e7c5649e8a74206b5b697f9f9108221a" }
+trit-media = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-kernel = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-runtime = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-world = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-editor = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-input = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-scene = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-view-adapter = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-scene-runtime = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-save = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-replay = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-audio = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-audio-device = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-video = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-assets = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-cook = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
 trit-cook-lssmj = { path = "../trit-cook-lssmj" }
-trit-link = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
-trit-netcode = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
-trit-netsvc = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
-trit-secure = { git = "https://github.com/bfxh/trit-engine.git", rev = "7f0695c200b27c1593b8fa53d755c5e56a6a72a4" }
+trit-link = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-netcode = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-netsvc = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-secure = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 wgpu = "30.0.2"

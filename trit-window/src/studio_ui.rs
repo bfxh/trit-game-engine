@@ -11,13 +11,13 @@ use lssmj_glass::MotionPresetId;
 use lssmj_ui::{FontFace, ShapedLine, UiAtlasPage, UiCanvas};
 
 pub(crate) const TEXT: [f32; 4] = [0.97, 0.98, 1.0, 1.0];
-pub(crate) const TEXT_DIM: [f32; 4] = [0.84, 0.88, 0.95, 1.0];
-pub(crate) const ACCENT: [f32; 4] = [0.42, 0.80, 1.0, 1.0];
-pub(crate) const ACCENT_FILL: [f32; 4] = [0.30, 0.68, 1.0, 0.34];
-pub(crate) const SURFACE: [f32; 4] = [1.0, 1.0, 1.0, 0.085];
+pub(crate) const TEXT_DIM: [f32; 4] = [0.87, 0.91, 0.98, 1.0];
+pub(crate) const ACCENT: [f32; 4] = [0.10, 0.46, 1.0, 1.0];
+pub(crate) const ACCENT_FILL: [f32; 4] = [0.28, 0.62, 1.0, 0.50];
+pub(crate) const SURFACE: [f32; 4] = [1.0, 1.0, 1.0, 0.11];
 pub(crate) const SURFACE_HOVER: [f32; 4] = [1.0, 1.0, 1.0, 0.16];
 pub(crate) const SURFACE_PRESSED: [f32; 4] = [1.0, 1.0, 1.0, 0.24];
-pub(crate) const OUTLINE: [f32; 4] = [1.0, 1.0, 1.0, 0.27];
+pub(crate) const OUTLINE: [f32; 4] = [1.0, 1.0, 1.0, 0.30];
 pub(crate) const TRACK: [f32; 4] = [0.0, 0.0, 0.0, 0.35];
 
 // Flat engine-editor chrome colors (Unity/Godot-style docked panels).
@@ -26,7 +26,7 @@ pub(crate) const EDITOR_PANEL: [f32; 4] = [0.078, 0.089, 0.110, 1.0];
 pub(crate) const EDITOR_HEADER: [f32; 4] = [0.110, 0.125, 0.152, 1.0];
 pub(crate) const EDITOR_BORDER: [f32; 4] = [0.205, 0.230, 0.278, 1.0];
 pub(crate) const EDITOR_VIEWPORT: [f32; 4] = [0.040, 0.046, 0.058, 1.0];
-pub(crate) const EDITOR_ACCENT: [f32; 4] = [0.310, 0.620, 1.0, 1.0];
+pub(crate) const EDITOR_ACCENT: [f32; 4] = [0.08, 0.36, 1.0, 1.0];
 pub(crate) const EDITOR_ACCENT_FILL: [f32; 4] = [0.180, 0.380, 0.660, 0.72];
 pub(crate) const EDITOR_TEXT: [f32; 4] = [0.95, 0.96, 0.99, 1.0];
 pub(crate) const EDITOR_DIM: [f32; 4] = [0.72, 0.77, 0.86, 1.0];
@@ -218,8 +218,14 @@ impl PaintCtx<'_> {
 
     /// Shapes `text` once per frame (per text/size pair) and keeps the canvas
     /// glyph atlas page in sync. Returns a copy of the shaped line.
+    /// Smallest rendered text size in physical pixels so shrunken layouts
+    /// stay legible instead of turning into 7px captions.
+    pub(crate) fn font_px(px: f32) -> f32 {
+        px.max(9.0)
+    }
+
     pub(crate) fn shaped(&mut self, text: &str, px: f32) -> Option<ShapedLine> {
-        let px = px.max(5.0);
+        let px = Self::font_px(px);
         let key = (text.to_owned(), px.to_bits());
         if let Some(line) = self.shaped.get(&key) {
             return Some(line.clone());
@@ -256,14 +262,14 @@ impl PaintCtx<'_> {
     ) -> f32 {
         if let Some(line) = self.shaped(text, px) {
             self.ui
-                .draw_shaped_line(x + 1.0, y + 1.2, &line, [0.0, 0.0, 0.0, 0.55]);
+                .draw_shaped_line(x + 0.8, y + 1.0, &line, [0.0, 0.0, 0.0, 0.40]);
             self.ui.draw_shaped_line(x, y, &line, color);
             return line.width;
         }
-        let scale = (px.max(5.0) / 8.0).max(0.35);
+        let scale = Self::font_px(px) / 8.0;
         let ascii = fallback_ascii(text);
         self.ui
-            .text(x + 1.0, y + 1.2, scale, [0.0, 0.0, 0.0, 0.55], &ascii);
+            .text(x + 0.8, y + 1.0, scale, [0.0, 0.0, 0.0, 0.40], &ascii);
         self.ui.text(x, y, scale, color, &ascii);
         self.ui.text_size(&ascii, scale)[0]
     }
@@ -272,7 +278,7 @@ impl PaintCtx<'_> {
         if let Some(line) = self.shaped(text, px) {
             return line.width;
         }
-        let scale = (px.max(5.0) / 8.0).max(0.35);
+        let scale = Self::font_px(px) / 8.0;
         self.ui.text_size(&fallback_ascii(text), scale)[0]
     }
 
@@ -290,6 +296,186 @@ impl PaintCtx<'_> {
         self.ui.pop_clip();
     }
 
+    /// Radius that turns a rectangle into a full capsule.
+    pub(crate) fn capsule(rect: [f32; 4]) -> f32 {
+        rect[2].min(rect[3]).max(0.0) * 0.5
+    }
+
+    /// Paints a Liquid Glass control background (capsule): frosted gradient
+    /// body, top sheen and a light-catching gradient rim. Selected controls
+    /// use the vibrant accent glass instead of a wireframe outline.
+    pub(crate) fn paint_glass_control(
+        &mut self,
+        rect: [f32; 4],
+        selected: bool,
+        hovered: bool,
+        pressed: bool,
+    ) {
+        let radius = Self::capsule(rect);
+        if selected {
+            self.ui.rounded_shadow(
+                rect,
+                radius,
+                6.0,
+                1.5,
+                [0.22, 0.58, 1.0, if hovered { 0.48 } else { 0.34 }],
+            );
+            let (top, bottom) = if pressed {
+                ([0.025, 0.14, 0.72, 0.94], [0.008, 0.07, 0.55, 0.92])
+            } else {
+                ([0.060, 0.30, 1.0, 0.94], [0.010, 0.105, 0.80, 0.92])
+            };
+            self.ui.rounded_rect_gradient(rect, radius, top, bottom);
+            let sheen = [
+                rect[0] + radius * 0.55,
+                rect[1] + 1.2,
+                (rect[2] - radius * 1.1).max(1.0),
+                (rect[3] * 0.42).max(1.0),
+            ];
+            self.ui.rounded_rect_gradient(
+                sheen,
+                Self::capsule(sheen),
+                [1.0, 1.0, 1.0, 0.20],
+                [1.0, 1.0, 1.0, 0.0],
+            );
+            self.ui.rounded_outline_gradient(
+                rect,
+                radius,
+                1.2,
+                [0.66, 0.86, 1.0, 0.86],
+                [0.12, 0.40, 1.0, 0.45],
+            );
+        } else {
+            let (top, bottom) = if pressed {
+                ([1.0, 1.0, 1.0, 0.06], [1.0, 1.0, 1.0, 0.17])
+            } else if hovered {
+                ([1.0, 1.0, 1.0, 0.25], [1.0, 1.0, 1.0, 0.09])
+            } else {
+                ([1.0, 1.0, 1.0, 0.15], [1.0, 1.0, 1.0, 0.045])
+            };
+            self.ui.rounded_rect_gradient(rect, radius, top, bottom);
+            let sheen = [
+                rect[0] + radius * 0.55,
+                rect[1] + 1.2,
+                (rect[2] - radius * 1.1).max(1.0),
+                (rect[3] * 0.40).max(1.0),
+            ];
+            self.ui.rounded_rect_gradient(
+                sheen,
+                Self::capsule(sheen),
+                [1.0, 1.0, 1.0, if hovered { 0.20 } else { 0.12 }],
+                [1.0, 1.0, 1.0, 0.0],
+            );
+            self.ui.rounded_outline_gradient(
+                rect,
+                radius,
+                1.0,
+                if hovered {
+                    [1.0, 1.0, 1.0, 0.68]
+                } else {
+                    [1.0, 1.0, 1.0, 0.44]
+                },
+                [1.0, 1.0, 1.0, 0.12],
+            );
+        }
+    }
+
+    /// Paints a frosted rounded card. `tint` is an optional accent colour that
+    /// warms the fill and rim (used for selected cards and highlighted rows).
+    pub(crate) fn paint_card(
+        &mut self,
+        rect: [f32; 4],
+        radius: f32,
+        selected: bool,
+        tint: Option<[f32; 4]>,
+    ) {
+        let glow = tint.unwrap_or([0.36, 0.72, 1.0, 1.0]);
+        if selected {
+            self.ui
+                .rounded_shadow(rect, radius, 8.0, 2.0, [glow[0], glow[1], glow[2], 0.30]);
+            self.ui.rounded_rect_gradient(
+                rect,
+                radius,
+                [
+                    glow[0] * 0.85 + 0.10,
+                    glow[1] * 0.85 + 0.10,
+                    glow[2] * 0.85 + 0.10,
+                    0.46,
+                ],
+                [glow[0] * 0.55, glow[1] * 0.55, glow[2] * 0.62, 0.34],
+            );
+            self.ui.rounded_outline_gradient(
+                rect,
+                radius,
+                1.2,
+                [0.92, 0.98, 1.0, 0.82],
+                [glow[0], glow[1], glow[2], 0.55],
+            );
+        } else {
+            self.ui.rounded_rect_gradient(
+                rect,
+                radius,
+                [1.0, 1.0, 1.0, 0.13],
+                [1.0, 1.0, 1.0, 0.035],
+            );
+            self.ui.rounded_outline_gradient(
+                rect,
+                radius,
+                1.0,
+                [1.0, 1.0, 1.0, 0.38],
+                [1.0, 1.0, 1.0, 0.10],
+            );
+        }
+    }
+
+    /// Paints a dark inset well (graph canvas, list background, empty preview
+    /// surface) with an inner top shadow and a soft lower light line.
+    pub(crate) fn paint_inset(&mut self, rect: [f32; 4], radius: f32) {
+        self.ui
+            .rounded_rect_gradient(rect, radius, [0.0, 0.0, 0.0, 0.36], [0.0, 0.0, 0.0, 0.16]);
+        self.ui.rounded_outline_gradient(
+            rect,
+            radius,
+            1.0,
+            [0.0, 0.0, 0.0, 0.50],
+            [1.0, 1.0, 1.0, 0.16],
+        );
+    }
+
+    /// Paints a capsule progress/toggle track.
+    pub(crate) fn paint_capsule_track(&mut self, rect: [f32; 4], on: bool) {
+        let radius = Self::capsule(rect);
+        if on {
+            self.ui.rounded_rect_gradient(
+                rect,
+                radius,
+                [0.08, 0.36, 1.0, 1.0],
+                [0.012, 0.13, 0.82, 1.0],
+            );
+            self.ui.rounded_outline_gradient(
+                rect,
+                radius,
+                1.0,
+                [0.62, 0.84, 1.0, 0.72],
+                [0.09, 0.32, 1.0, 0.40],
+            );
+        } else {
+            self.ui.rounded_rect_gradient(
+                rect,
+                radius,
+                [0.0, 0.0, 0.0, 0.46],
+                [0.0, 0.0, 0.0, 0.28],
+            );
+            self.ui.rounded_outline_gradient(
+                rect,
+                radius,
+                1.0,
+                [0.0, 0.0, 0.0, 0.45],
+                [1.0, 1.0, 1.0, 0.22],
+            );
+        }
+    }
+
     pub(crate) fn button(
         &mut self,
         id: u32,
@@ -301,31 +487,14 @@ impl PaintCtx<'_> {
         let hovered = rect_contains(rect, self.pointer);
         let clicked = self.try_press(id, hovered);
         let pressed = self.active == Some(id) && self.down;
-        let fill = if selected {
-            ACCENT_FILL
-        } else if pressed {
-            SURFACE_PRESSED
+        self.paint_glass_control(rect, selected, hovered, pressed);
+        let text_color = if selected {
+            [1.0, 1.0, 1.0, 1.0]
         } else if hovered {
-            SURFACE_HOVER
+            TEXT
         } else {
-            SURFACE
+            [0.90, 0.93, 0.99, 1.0]
         };
-        if selected {
-            // Soft outer glow ring so active controls read as lit glass.
-            self.ui.rect(
-                [rect[0] - 1.5, rect[1] - 1.5, rect[2] + 3.0, rect[3] + 3.0],
-                [ACCENT[0], ACCENT[1], ACCENT[2], 0.13],
-            );
-        }
-        self.ui.rect(rect, fill);
-        // Top specular highlight inside each control.
-        self.ui.rect(
-            [rect[0] + 1.0, rect[1] + 1.0, (rect[2] - 2.0).max(1.0), 1.0],
-            [1.0, 1.0, 1.0, if selected || hovered { 0.22 } else { 0.12 }],
-        );
-        self.ui
-            .outline(rect, if selected { ACCENT } else { OUTLINE });
-        let text_color = if selected || hovered { TEXT } else { TEXT_DIM };
         self.ui.push_clip(rect);
         let width = self.measure(label, px);
         let y = rect[1] + (rect[3] - px * 1.25) * 0.5;
@@ -348,18 +517,7 @@ impl PaintCtx<'_> {
         let hovered = rect_contains(rect, self.pointer);
         let clicked = self.try_press(id, hovered);
         let pressed = self.active == Some(id) && self.down;
-        let fill = if selected {
-            ACCENT_FILL
-        } else if pressed {
-            SURFACE_PRESSED
-        } else if hovered {
-            SURFACE_HOVER
-        } else {
-            SURFACE
-        };
-        self.ui.rect(rect, fill);
-        self.ui
-            .outline(rect, if selected { ACCENT } else { OUTLINE });
+        self.paint_glass_control(rect, selected, hovered, pressed);
         let is_on = enabled.unwrap_or(true);
         let text_color = if selected || hovered {
             TEXT
@@ -392,34 +550,53 @@ impl PaintCtx<'_> {
             changed = true;
         }
         let pressed = self.active == Some(id) && self.down;
-        let fill = if pressed {
-            SURFACE_PRESSED
-        } else if hovered {
-            SURFACE_HOVER
+        let radius = Self::capsule(rect);
+        if *value {
+            self.ui.rounded_rect_gradient(
+                rect,
+                radius,
+                [0.06, 0.28, 1.0, 0.52],
+                [0.012, 0.11, 0.80, 0.38],
+            );
+            self.ui.rounded_outline_gradient(
+                rect,
+                radius,
+                1.0,
+                [0.60, 0.84, 1.0, 0.80],
+                [0.10, 0.36, 1.0, 0.38],
+            );
         } else {
-            SURFACE
-        };
-        self.ui.rect(rect, fill);
-        self.ui.outline(rect, if *value { ACCENT } else { OUTLINE });
+            self.paint_glass_control(rect, false, hovered, pressed);
+        }
         let s = (rect[3] / 26.0).clamp(0.7, 2.0);
-        let box_side = 11.0 * s;
-        let box_rect = [
+        let track_w = 24.0 * s;
+        let track_h = 13.0 * s;
+        let track_rect = [
             rect[0] + 6.0 * s,
-            rect[1] + (rect[3] - box_side) * 0.5,
-            box_side,
-            box_side,
+            rect[1] + (rect[3] - track_h) * 0.5,
+            track_w,
+            track_h,
         ];
-        self.ui.rect(
-            box_rect,
-            if *value {
-                ACCENT
-            } else {
-                [1.0, 1.0, 1.0, 0.08]
-            },
+        self.paint_capsule_track(track_rect, *value);
+        let knob_r = track_h * 0.5 - 1.6 * s;
+        let knob_x = if *value {
+            track_rect[0] + track_w - track_h * 0.5
+        } else {
+            track_rect[0] + track_h * 0.5
+        };
+        let knob_y = track_rect[1] + track_h * 0.5;
+        self.ui.circle(
+            [knob_x, knob_y + 0.8 * s],
+            knob_r + 0.6 * s,
+            [0.0, 0.0, 0.0, 0.30],
         );
-        self.ui
-            .outline(box_rect, if *value { ACCENT } else { OUTLINE });
-        let text_x = box_rect[0] + box_side + 6.0 * s;
+        self.ui.circle_gradient(
+            [knob_x, knob_y],
+            knob_r,
+            [1.0, 1.0, 1.0, 1.0],
+            [0.80, 0.86, 0.96, 1.0],
+        );
+        let text_x = track_rect[0] + track_w + 5.0 * s;
         let text_y = rect[1] + (rect[3] - px * 1.25) * 0.5;
         self.ui.push_clip(rect);
         self.draw_text(
@@ -478,30 +655,87 @@ impl PaintCtx<'_> {
             value_color,
             &text,
         );
-        let track_y = rect[1] + rect[3] - 8.0 * s;
-        let track_h = 4.0 * s;
-        self.ui.rect([rect[0], track_y, rect[2], track_h], TRACK);
+        let track_y = rect[1] + rect[3] - 9.0 * s;
+        let track_h = 5.0 * s;
+        let track_rect = [rect[0], track_y, rect[2], track_h];
+        self.paint_capsule_track(track_rect, false);
         let fill_w = rect[2] * fraction;
-        let fill_color = if hovered || active_here {
-            ACCENT
-        } else {
-            [0.52, 0.74, 0.95, 0.9]
-        };
-        self.ui
-            .rect([rect[0], track_y, fill_w, track_h], fill_color);
-        let knob = 11.0 * s;
-        let knob_x = (rect[0] + fill_w - knob * 0.5).clamp(rect[0], rect[0] + rect[2] - knob);
-        let knob_color = if active_here {
-            [1.0, 1.0, 1.0, 1.0]
-        } else {
-            [0.92, 0.95, 1.0, 0.96]
-        };
-        self.ui.rect(
-            [knob_x, track_y + track_h * 0.5 - knob * 0.5, knob, knob],
-            knob_color,
+        if fill_w > 0.5 {
+            self.ui.push_clip(track_rect);
+            let top_color = if hovered || active_here {
+                [0.14, 0.50, 1.0, 1.0]
+            } else {
+                [0.10, 0.42, 1.0, 0.98]
+            };
+            let bottom_color = if hovered || active_here {
+                [0.02, 0.20, 0.92, 1.0]
+            } else {
+                [0.02, 0.18, 0.86, 0.96]
+            };
+            self.ui.rounded_rect_gradient(
+                [rect[0], track_y, fill_w.max(track_h), track_h],
+                track_h * 0.5,
+                top_color,
+                bottom_color,
+            );
+            self.ui.pop_clip();
+        }
+        let knob_r = 7.6 * s;
+        let knob_cx =
+            (rect[0] + rect[2] * fraction).clamp(rect[0] + knob_r, rect[0] + rect[2] - knob_r);
+        let knob_cy = track_y + track_h * 0.5;
+        if hovered || active_here {
+            self.ui.circle(
+                [knob_cx, knob_cy],
+                knob_r + 4.0 * s,
+                [0.36, 0.72, 1.0, if active_here { 0.34 } else { 0.20 }],
+            );
+        }
+        self.ui.circle(
+            [knob_cx, knob_cy + 1.6 * s],
+            knob_r + 0.4 * s,
+            [0.0, 0.0, 0.0, 0.38],
+        );
+        self.ui.circle_gradient(
+            [knob_cx, knob_cy],
+            knob_r + 0.9 * s,
+            [1.0, 1.0, 1.0, 0.85],
+            [0.46, 0.72, 1.0, 0.65],
+        );
+        self.ui.circle_gradient(
+            [knob_cx, knob_cy],
+            knob_r,
+            [1.0, 1.0, 1.0, 1.0],
+            [0.82, 0.88, 0.97, 1.0],
         );
         changed
     }
+}
+
+/// Truncates `text` with a trailing ellipsis so it fits `max_width` at `px`.
+pub(crate) fn ellipsize(ctx: &mut PaintCtx<'_>, text: &str, px: f32, max_width: f32) -> String {
+    if max_width <= 0.0 {
+        return String::new();
+    }
+    if ctx.measure(text, px) <= max_width {
+        return text.to_owned();
+    }
+    let ellipsis = "…";
+    let ellipsis_w = ctx.measure(ellipsis, px);
+    if ellipsis_w >= max_width {
+        return String::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut keep = chars.len();
+    while keep > 0 {
+        keep -= 1;
+        let mut candidate: String = chars[..keep].iter().collect();
+        candidate.push_str(ellipsis);
+        if ctx.measure(&candidate, px) <= max_width {
+            return candidate;
+        }
+    }
+    ellipsis.to_owned()
 }
 
 pub(crate) fn motion_label(preset: MotionPresetId, has_font: bool) -> &'static str {

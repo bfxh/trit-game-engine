@@ -1039,7 +1039,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "lssmj-assets"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/LSSMJ.git?rev=7a48c4d5fefd1c28f98a0001e2280a7a2d82f188#7a48c4d5fefd1c28f98a0001e2280a7a2d82f188"
+source = "git+https://github.com/bfxh/LSSMJ.git?rev=598da419e7c5649e8a74206b5b697f9f9108221a#598da419e7c5649e8a74206b5b697f9f9108221a"
 dependencies = [
  "gltf",
  "png",
@@ -1050,12 +1050,12 @@ dependencies = [
 [[package]]
 name = "lssmj-glass"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/LSSMJ.git?rev=7a48c4d5fefd1c28f98a0001e2280a7a2d82f188#7a48c4d5fefd1c28f98a0001e2280a7a2d82f188"
+source = "git+https://github.com/bfxh/LSSMJ.git?rev=598da419e7c5649e8a74206b5b697f9f9108221a#598da419e7c5649e8a74206b5b697f9f9108221a"
 
 [[package]]
 name = "lssmj-scene-wgpu"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/LSSMJ.git?rev=7a48c4d5fefd1c28f98a0001e2280a7a2d82f188#7a48c4d5fefd1c28f98a0001e2280a7a2d82f188"
+source = "git+https://github.com/bfxh/LSSMJ.git?rev=598da419e7c5649e8a74206b5b697f9f9108221a#598da419e7c5649e8a74206b5b697f9f9108221a"
 dependencies = [
  "bytemuck",
  "lssmj-assets",
@@ -1069,7 +1069,7 @@ dependencies = [
 [[package]]
 name = "lssmj-ui"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/LSSMJ.git?rev=7a48c4d5fefd1c28f98a0001e2280a7a2d82f188#7a48c4d5fefd1c28f98a0001e2280a7a2d82f188"
+source = "git+https://github.com/bfxh/LSSMJ.git?rev=598da419e7c5649e8a74206b5b697f9f9108221a#598da419e7c5649e8a74206b5b697f9f9108221a"
 dependencies = [
  "font8x8",
  "fontdue",
@@ -1079,7 +1079,7 @@ dependencies = [
 [[package]]
 name = "lssmj-view"
 version = "2.0.0"
-source = "git+https://github.com/bfxh/LSSMJ.git?rev=7a48c4d5fefd1c28f98a0001e2280a7a2d82f188#7a48c4d5fefd1c28f98a0001e2280a7a2d82f188"
+source = "git+https://github.com/bfxh/LSSMJ.git?rev=598da419e7c5649e8a74206b5b697f9f9108221a#598da419e7c5649e8a74206b5b697f9f9108221a"
 
 [[package]]
 name = "memchr"
@@ -2254,7 +2254,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 [[package]]
 name = "trit-anim"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 dependencies = [
  "trit-scene",
 ]
@@ -2262,7 +2262,7 @@ dependencies = [
 [[package]]
 name = "trit-assets"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 dependencies = [
  "hmac",
  "sha2",
@@ -2275,17 +2275,17 @@ dependencies = [
 [[package]]
 name = "trit-audio"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 
 [[package]]
 name = "trit-audio-device"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 
 [[package]]
 name = "trit-cook"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 
 [[package]]
 name = "trit-cook-lssmj"
@@ -2302,7 +2302,7 @@ dependencies = [
 [[package]]
 name = "trit-editor"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 dependencies = [
  "trit-assets",
  "trit-scene",
@@ -2312,7 +2312,7 @@ dependencies = [
 [[package]]
 name = "trit-input"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 dependencies = [
  "lssmj-view",
 ]
@@ -2320,17 +2320,17 @@ dependencies = [
 [[package]]
 name = "trit-kernel"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 
 [[package]]
 name = "trit-latency"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 
 [[package]]
 name = "trit-link"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 dependencies = [
  "trit-kernel",
  "trit-world",
@@ -2339,7 +2339,7 @@ dependencies = [
 [[package]]
 name = "trit-media"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 dependencies = [
  "png",
  "serde",
@@ -2349,7 +2349,7 @@ dependencies = [
 [[package]]
 name = "trit-mod"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 dependencies = [
  "trit-kernel",
  "trit-scene",
@@ -2358,7 +2358,7 @@ dependencies = [
 [[package]]
 name = "trit-nat"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 dependencies = [
  "getrandom 0.3.4",
 ]
@@ -2366,7 +2366,7 @@ dependencies = [
 [[package]]
 name = "trit-netcode"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 dependencies = [
  "trit-scene",
 ]
@@ -2374,7 +2374,7 @@ dependencies = [
 [[package]]
 name = "trit-netsvc"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 dependencies = [
  "trit-kernel",
  "trit-link",
@@ -2391,7 +2391,7 @@ dependencies = [
 [[package]]
 name = "trit-predict"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 dependencies = [
  "trit-link",
 ]
@@ -2399,7 +2399,7 @@ dependencies = [
 [[package]]
 name = "trit-replay"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 dependencies = [
  "trit-kernel",
  "trit-mod",
@@ -2411,7 +2411,7 @@ dependencies = [
 [[package]]
 name = "trit-runtime"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 dependencies = [
  "trit-input",
  "trit-kernel",
@@ -2423,7 +2423,7 @@ dependencies = [
 [[package]]
 name = "trit-save"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 dependencies = [
  "trit-runtime",
  "trit-scene",
@@ -2433,12 +2433,12 @@ dependencies = [
 [[package]]
 name = "trit-scene"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 
 [[package]]
 name = "trit-scene-runtime"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 dependencies = [
  "trit-scene",
 ]
@@ -2446,7 +2446,7 @@ dependencies = [
 [[package]]
 name = "trit-secure"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 dependencies = [
  "argon2",
  "hmac",
@@ -2461,7 +2461,7 @@ dependencies = [
 [[package]]
 name = "trit-sim"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 dependencies = [
  "trit-spatial",
 ]
@@ -2469,12 +2469,12 @@ dependencies = [
 [[package]]
 name = "trit-spatial"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 
 [[package]]
 name = "trit-video"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 dependencies = [
  "gif",
  "jpeg-decoder",
@@ -2484,7 +2484,7 @@ dependencies = [
 [[package]]
 name = "trit-view-adapter"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 dependencies = [
  "lssmj-view",
  "trit-kernel",
@@ -2530,7 +2530,7 @@ dependencies = [
 [[package]]
 name = "trit-world"
 version = "0.1.0"
-source = "git+https://github.com/bfxh/trit-engine.git?rev=7f0695c200b27c1593b8fa53d755c5e56a6a72a4#7f0695c200b27c1593b8fa53d755c5e56a6a72a4"
+source = "git+https://github.com/bfxh/trit-engine.git?rev=273bbb1e233f6ff074062239992bcaa5d010d210#273bbb1e233f6ff074062239992bcaa5d010d210"
 dependencies = [
  "trit-sim",
  "trit-spatial",

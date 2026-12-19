@@ -54,24 +54,37 @@ pub fn embed_child(host: isize, child: isize) -> bool {
 /// Positions the embedded child window inside the host client area (physical
 /// pixels, top-left origin).
 #[cfg(windows)]
-pub fn place_child(child: isize, x: i32, y: i32, width: i32, height: i32) -> bool {
+pub fn place_child(child: isize, x: i32, y: i32, width: i32, height: i32, radius: i32) -> bool {
+    use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos,
     };
     if child == 0 {
         return false;
     }
+    let width = width.max(1);
+    let height = height.max(1);
     // SAFETY: `child` is the embedded viewport window handle.
     unsafe {
-        SetWindowPos(
+        let placed = SetWindowPos(
             child,
             0,
             x,
             y,
-            width.max(1),
-            height.max(1),
+            width,
+            height,
             SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        ) != 0
+        ) != 0;
+        if radius > 0 {
+            let diameter = (radius * 2).min(width).min(height);
+            let rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
+            if rgn != 0 && SetWindowRgn(child, rgn, 1) == 0 {
+                let _ = DeleteObject(rgn);
+            }
+        } else {
+            let _ = SetWindowRgn(child, 0, 1);
+        }
+        placed
     }
 }
 
@@ -101,6 +114,13 @@ pub fn embed_child(_host: isize, _child: isize) -> bool {
 
 /// No-op stub on non-Windows targets.
 #[cfg(not(windows))]
-pub fn place_child(_child: isize, _x: i32, _y: i32, _width: i32, _height: i32) -> bool {
+pub fn place_child(
+    _child: isize,
+    _x: i32,
+    _y: i32,
+    _width: i32,
+    _height: i32,
+    _radius: i32,
+) -> bool {
     false
 }

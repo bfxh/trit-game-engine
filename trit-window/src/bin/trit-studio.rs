@@ -16,7 +16,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use lssmj_glass::{GlassCanvas, GlassPresetId, GlassStyle, GlassSurface};
-use lssmj_scene_wgpu::{PostFxSettings, SceneWgpuBackend};
+use lssmj_scene_wgpu::{PostFxSettings, SceneWgpuBackend, UiImage};
 use lssmj_ui::UiCanvas;
 use lssmj_ui::unicode::FontFace;
 use lssmj_view::FrameOutput;
@@ -232,40 +232,109 @@ impl Drop for ViewportLink {
 fn host_glass_style(radius: f32, tint: [f32; 4], rim: [f32; 4]) -> GlassStyle {
     let mut style = GlassPresetId::Regular.style();
     style.corner_radius_px = radius;
-    style.squircle = 0.35;
-    style.opacity = 0.82;
+    style.squircle = 0.42;
+    style.opacity = 0.80;
     style.blur.enabled = true;
-    style.blur.radius_px = 28.0;
+    style.blur.radius_px = 32.0;
     style.blur.quality = 3;
-    style.blur.saturation = 1.35;
-    style.blur.brightness = 0.015;
-    style.blur.contrast = 1.06;
+    style.blur.saturation = 1.38;
+    style.blur.brightness = 0.008;
+    style.blur.contrast = 1.05;
     style.lens.enabled = true;
-    style.lens.bevel_px = 28.0;
-    style.lens.thickness = 0.72;
-    style.lens.ior = 1.50;
-    style.lens.dispersion_px = 1.2;
-    style.lens.falloff = 2.0;
+    style.lens.bevel_px = 34.0;
+    style.lens.thickness = 0.84;
+    style.lens.ior = 1.52;
+    style.lens.dispersion_px = 1.5;
+    style.lens.falloff = 1.8;
     style.tint.enabled = true;
     style.tint.color = tint;
-    style.tint.tint_strength = 0.46;
+    style.tint.tint_strength = 0.56;
     style.tint.luminance_adapt = 0.40;
     style.rim.enabled = true;
-    style.rim.width_px = 1.8;
+    style.rim.width_px = 1.7;
     style.rim.color = rim;
-    style.rim.intensity = 1.35;
+    style.rim.intensity = 1.30;
     style.rim.light_deg = 228.0;
-    style.rim.sharpness = 2.6;
-    style.rim.inner_glow = 0.26;
-    style.rim.top_line = 0.85;
+    style.rim.sharpness = 2.4;
+    style.rim.inner_glow = 0.30;
+    style.rim.top_line = 0.95;
     style.shadow.enabled = true;
     style.shadow.offset_x = 0.0;
-    style.shadow.offset_y = 12.0;
-    style.shadow.blur_px = 30.0;
+    style.shadow.offset_y = 14.0;
+    style.shadow.blur_px = 36.0;
     style.shadow.spread_px = 0.0;
-    style.shadow.ambient = 0.34;
+    style.shadow.ambient = 0.36;
     style.shadow.key = 0.52;
     style.clamped()
+}
+
+/// Dark aurora light field composited behind the Liquid Glass panels. Real
+/// glass only reads as glass when there is colour behind it to blur, bend and
+/// pick up in its rim; a flat black backdrop turns every panel into a grey
+/// slab. Generated at half resolution and stretched by the sampler.
+fn ambient_backdrop(width: u32, height: u32) -> UiImage {
+    let iw = (width / 2).clamp(240, 720);
+    let ih = (height / 2).clamp(160, 480);
+    let mut rgba8 = vec![0u8; (iw * ih * 4) as usize];
+    let blobs: [(f32, f32, f32, f32, [f32; 3], f32); 9] = [
+        (0.07, 0.10, 0.30, 0.30, [0.10, 0.36, 0.92], 0.85),
+        (0.94, 0.08, 0.28, 0.26, [0.52, 0.26, 0.98], 0.80),
+        (0.10, 0.88, 0.32, 0.34, [0.04, 0.58, 0.72], 0.72),
+        (0.90, 0.86, 0.34, 0.36, [0.24, 0.32, 0.98], 0.82),
+        (0.56, 1.00, 0.24, 0.20, [1.00, 0.46, 0.18], 0.55),
+        (0.50, 0.44, 0.34, 0.36, [0.08, 0.24, 0.64], 0.62),
+        (0.02, 0.46, 0.17, 0.24, [0.86, 0.26, 0.52], 0.58),
+        (0.98, 0.48, 0.17, 0.24, [0.08, 0.58, 0.94], 0.62),
+        (0.36, 0.16, 0.16, 0.20, [0.16, 0.74, 0.86], 0.42),
+    ];
+    for y in 0..ih {
+        let v = (y as f32 + 0.5) / ih as f32;
+        for x in 0..iw {
+            let u = (x as f32 + 0.5) / iw as f32;
+            let lift = 1.0 - (v - 0.5).abs() * 0.9;
+            let mut c = [
+                0.010 + 0.008 * lift,
+                0.015 + 0.011 * lift,
+                0.036 + 0.024 * lift,
+            ];
+            for (bx, by, sx, sy, color, strength) in &blobs {
+                let dx = (u - bx) / sx;
+                let dy = (v - by) / sy;
+                let w = (-(dx * dx + dy * dy) * 1.15).exp() * strength;
+                c[0] += color[0] * w * 0.36;
+                c[1] += color[1] * w * 0.36;
+                c[2] += color[2] * w * 0.36;
+            }
+            let ribbon_pos = u * 0.78 - v * 0.46 - 0.04 - 0.10 * (v * 3.1).sin();
+            let ribbon = (-(ribbon_pos * ribbon_pos) * 28.0).exp() * (1.0 - 0.35 * u);
+            let ribbon_tint = [0.18 + 0.42 * u, 0.52, 0.98 - 0.22 * u];
+            for (i, value) in ribbon_tint.iter().enumerate() {
+                c[i] += value * ribbon * 0.075;
+            }
+            let arc_d = ((u - 0.80) * 1.15).powi(2) + ((v - 0.74) * 1.3).powi(2);
+            let arc = (-(arc_d * 16.0)).exp() * 0.35;
+            c[0] += 0.10 * arc;
+            c[1] += 0.17 * arc;
+            c[2] += 0.44 * arc;
+            let hash = x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263);
+            let noise = ((hash % 1024) as f32 / 1024.0 - 0.5) * 0.006;
+            for value in &mut c {
+                *value = (*value + noise).max(0.0);
+            }
+            let idx = ((y * iw + x) * 4) as usize;
+            rgba8[idx] = (c[0].clamp(0.0, 1.0).powf(0.96) * 255.0).round() as u8;
+            rgba8[idx + 1] = (c[1].clamp(0.0, 1.0).powf(0.96) * 255.0).round() as u8;
+            rgba8[idx + 2] = (c[2].clamp(0.0, 1.0).powf(0.96) * 255.0).round() as u8;
+            rgba8[idx + 3] = 255;
+        }
+    }
+    UiImage {
+        rect_px: [0.0, 0.0, width as f32, height as f32],
+        corner_radius_px: 0.0,
+        width: iw,
+        height: ih,
+        rgba8,
+    }
 }
 
 struct EditorApp {
@@ -432,7 +501,15 @@ impl EditorApp {
                     r[3].round().max(1.0) as i32,
                 ];
                 if rect != self.last_content_px {
-                    viewport_embed::place_child(hwnd as isize, rect[0], rect[1], rect[2], rect[3]);
+                    let corner = ((15.0 * layout.scale).round() as i32).clamp(8, 26);
+                    viewport_embed::place_child(
+                        hwnd as isize,
+                        rect[0],
+                        rect[1],
+                        rect[2],
+                        rect[3],
+                        corner,
+                    );
                     self.last_content_px = rect;
                 }
                 let should_show = self.host.studio.mode() != EditorMode::Exhibit;
@@ -471,42 +548,42 @@ impl EditorApp {
         let mut glass = GlassCanvas::new(width, height);
         glass.set_quality(self.host.studio.quality());
         glass.set_accessibility(self.host.studio.accessibility());
-        let radius = (20.0_f32 * s).clamp(14.0, 30.0);
+        let radius = (25.0_f32 * s).clamp(18.0, 34.0);
         for (id, rect, z, tint, rim) in [
             (
                 1u64,
                 layout.top_bar,
                 0i32,
-                [0.018, 0.028, 0.052, 0.78],
-                [0.78, 0.90, 1.0, 0.98],
+                [0.008, 0.014, 0.036, 0.86],
+                [0.86, 0.94, 1.0, 0.98],
             ),
             (
                 2,
                 layout.assets,
                 1,
-                [0.022, 0.024, 0.050, 0.78],
-                [0.80, 0.88, 1.0, 0.96],
+                [0.007, 0.012, 0.032, 0.86],
+                [0.86, 0.93, 1.0, 0.96],
             ),
             (
                 3,
                 layout.inspector,
                 2,
-                [0.016, 0.030, 0.048, 0.78],
-                [0.74, 0.90, 1.0, 0.96],
+                [0.008, 0.011, 0.034, 0.86],
+                [0.84, 0.93, 1.0, 0.96],
             ),
             (
                 4,
                 layout.viewport_frame,
                 3,
-                [0.014, 0.024, 0.044, 0.80],
-                [0.78, 0.90, 1.0, 0.98],
+                [0.005, 0.010, 0.028, 0.86],
+                [0.86, 0.94, 1.0, 0.98],
             ),
             (
                 5,
                 layout.timeline,
                 4,
-                [0.024, 0.022, 0.048, 0.80],
-                [0.80, 0.86, 1.0, 0.98],
+                [0.008, 0.011, 0.034, 0.86],
+                [0.86, 0.92, 1.0, 0.98],
             ),
         ] {
             glass.push(GlassSurface {
@@ -704,8 +781,9 @@ impl ApplicationHandler for EditorApp {
         let surface = instance
             .create_surface(window.clone())
             .expect("create host surface");
-        let backend = SceneWgpuBackend::new(&instance, surface, size.width, size.height)
+        let mut backend = SceneWgpuBackend::new(&instance, surface, size.width, size.height)
             .expect("create host backend");
+        backend.set_backdrop_images(vec![ambient_backdrop(size.width, size.height)]);
         println!(
             "TRIT Studio host ready: {}x{} {:?} adapter={} viewport_pid={:?}",
             backend.width(),
@@ -748,6 +826,10 @@ impl ApplicationHandler for EditorApp {
                     && let Some(backend) = self.backend.as_mut()
                 {
                     backend.resize(size.width, size.height);
+                    if std::env::var_os("TRIT_NO_BACKDROP").is_none() {
+                        backend
+                            .set_backdrop_images(vec![ambient_backdrop(size.width, size.height)]);
+                    }
                     self.last_content_px = [0; 4];
                     if let Some(window) = self.window.as_ref() {
                         window.request_redraw();
