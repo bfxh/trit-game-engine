@@ -1164,7 +1164,7 @@ mod tests {
         // 旧版 ui.toml 没有 [render]：缺字段回默认（色调映射开、透明背景）
         let old = text
             .lines()
-            .filter(|l| !l.starts_with("exposure") && !l.starts_with("tonemap") && !l.starts_with("bloom") && !l.starts_with("vignette") && !l.starts_with("bg") && !l.starts_with("shadow"))
+            .filter(|l| !l.starts_with("exposure") && !l.starts_with("tonemap") && !l.starts_with("bloom") && !l.starts_with("vignette") && !l.starts_with("bg") && !l.starts_with("shadow") && !l.starts_with("ssao"))
             .collect::<Vec<_>>()
             .join("\n");
         let parsed: UiSettings = toml::from_str(&old).unwrap();

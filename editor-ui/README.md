@@ -4833,3 +4833,27 @@ ender.asset / prefab.source / prefab.base / name / transform → 外观资源 / 
 - 新增单测：`render3d::tests::s84_shadow_map_occludes_under_blocker_and_avoids_self_shadow`（合成地面 + 悬空遮挡板：正下方 PCF < 0.05、外侧 > 0.99、顶面 > 0.95 不自阴影、去遮挡恢复 > 0.99、空三角 None）、`render3d::tests::s84_shadows_toggle_changes_real_scene_pixels`（真实 crystal_slice：关 / 开阴影逐像素对比，变化 > 50 像素且整体亮度下降）。`insp_pages::tests::s83_render_settings_presets_and_sanitize` 补阴影默认 / 夹紧 / 指纹断言。
 - 实拍：`shots/s84-01-render-shadows.png`（电影预设 + 阴影开，塔楼在地面投下方向一致的阴影，视口 HUD 170 三角形 · 23.3 ms · 63 FPS）、`s84-02-render-shadows-off.png`（点「关」后阴影消失、右栏「关」chip 高亮，20.2 ms · 74 FPS）。
 - 边界：目前只有主光一盏方向光投影；软边为固定 3×3 PCF（未做 PCSS / 接触硬化）；阴影图每次渲染重建（约 3 ms）；SSAO / 全局光照尚未做。
+
+
+## §85 v0.82.0：SSAO 环境光遮蔽（12 样本半球 + 3×3 模糊）
+
+### ① `apply_ssao`（`render3d.rs`）
+
+- 输入：线性 HDR `hdr`（`w*h*3`）、深度 `depth`（存 `invz`）、视空间法线 `normals`（`w*h*3`，面向相机为 -z）、非自发光权重 `ao_w`（`w*h`）。`n == 0 || w < 2 || h < 2 || hdr.len() < n*3 || depth.len() < n || normals.len() < n*3` 直接返回。
+- 12 个半球样本：`t = (i + 0.5)/12`，`phi = i × 2.399963`（黄金角），`z = 0.25 + 0.75t`，`xy = sqrt(1 - z²)`，`s = 0.35 + 0.65t`，`k = [cos(phi)×xy×s, sin(phi)×xy×s, z×s]`。每个像素按 `hash(x,y)` 的 `ang` 构造切向 `t` 与副切向 `b`，把半球对齐到视空间法线；半径 `(z × 0.018).clamp(150, 1600) mm`，bias `(radius × 0.035).max(2)`。
+- 遮蔽：投影 `sp = p + dir × radius` 到屏幕取深度 `sz`，`diff = sp[2] - sz > bias` 时 `range = 1 - ((diff - bias)/radius).clamp(0,1)` 累加；`ao_raw = (1 - occ/12 × 2.4).clamp(0,1)`（背景 / 非法法线保持 1）。3×3 盒式模糊（背景保持 1、不把黑边涂到场景边缘），最后 `aof = 1 - strength × (1 - ao_blur) × ao_w`，乘进 HDR 三通道；两遍按行带 `std::thread::scope` 并行。
+- `shade()` 返回 `([f32; 3], f32)`：第二项 `ao_w = (1 - em_lum / tot_lum).clamp(0,1)`，`em_lum = Σ max(0, emissive×strength×0.85)`，`tot_lum = Σ max(0, out[k])`，`tot_lum <= 1e-4` 时 0；自发光水晶 `ao_w≈0` 不被暗化。
+- `RasterCtx` 新增 `cam_r / cam_u / cam_f`；`raster_band` 把世界法线归一化后转视空间写 `normal_band` 并写 `ao_band[xi] = ao_w`；`render_pixels_subset` 分配 `normals` / `ao_w` 缓冲，光栅化后 `settings.ssao && settings.ssao_strength > 0.001` 时调用 `apply_ssao`，再进 `post_process`。
+
+### ② `RenderSettings` 与 UI
+
+- 新增 `ssao: bool`（默认 `true`）、`ssao_strength: f32`（0..=1.0，默认 0.65，NaN 回 0.65）；`key() -> [u32; 10]` 追加 `ssao as u32` 与强度位；`RenderKey.settings` 扩为 `[u32; 10]`；预设：默认 0.65、电影 0.80、明亮 0.45、干净 0.65。
+- `insp_pages::draw_render_page` 在「阴影」与「泛光（Bloom）」之间新增「环境光遮蔽（SSAO）」卡：`SSAO` 开 / 关 chip、`强度` `drag_value 0.01` 范围 0–1.0、说明；顶部说明改为「主光方向阴影（3×3 PCF）→ SSAO 环境光遮蔽 → 曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB」。
+- `ui.toml` `[render]` 新增 `ssao` / `ssao_strength`，旧档缺字段经 `#[serde(default)]` 自动补默认；`s83_render_settings_roundtrip_and_old_toml_defaults` 过滤 `ssao` 行。
+
+### ③ 测试 / 实拍
+
+- `cargo test -p editor-core -p ui-kit -p editor-app --offline`：editor-core **47 passed**、ui-kit **3 passed**、editor-app **172 passed / 0 failed / 1 ignored**；`cargo check -p editor-app --tests --offline` 0 warning。版本 `0.82.0`（顶栏 `00.082.0`）。
+- 新增单测：`render3d::tests::s85_ssao_flat_plane_is_clean_and_near_occluder_darkens`（纯平面不暗化 / 靠近近处凸起处变暗 / 远处不受影响 / 自发光权重 0 不变 / 强度 0 等价关闭）、`render3d::tests::s85_ssao_toggle_changes_real_scene_pixels_but_keeps_emissive_crystals`（真实 crystal_slice 开关 SSAO 变化明显、整体压暗、亮青水晶不被吃掉）。`insp_pages::tests::s83_render_settings_presets_and_sanitize` 补 SSAO 默认 / NaN 夹紧 / 指纹断言。
+- 实拍：`shots/s85-01-render-ssao.png`（电影预设 + 阴影开 + SSAO 开 · 强度 0.80；右栏滚到「环境光遮蔽（SSAO）」卡，开 chip 高亮，顶栏 `00.082.0`，HUD 29.3 ms · 83 FPS）、`s85-02-render-ssao-off.png`（同一视角关 SSAO，关 chip 高亮，23.2 ms · 86 FPS）。
+- 边界：SSAO 为屏幕空间近似，只压几何像素 HDR；全分辨率 12 样本 + 3×3 模糊在 790×620 约 +6 ms；半径 / 样本数 / 质量档未开放；全局光照 / IBL 未做。

@@ -696,7 +696,7 @@ pub fn draw_render_page(ui: &mut Ui, theme: &Theme, s: &mut RenderSettings) -> b
             insp::note(
                 ui,
                 theme,
-                "场景视口现在走线性 HDR 光栅化 + 后处理管线：主光方向阴影（3×3 PCF）→ 曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB。参数改完立刻重渲（相机 / 场景 / 设置都在缓存键里），偏好随 ui.toml 落盘。",
+                "场景视口现在走线性 HDR 光栅化 + 后处理管线：主光方向阴影（3×3 PCF）→ SSAO 环境光遮蔽 → 曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB。参数改完立刻重渲（相机 / 场景 / 设置都在缓存键里），偏好随 ui.toml 落盘。",
             );
         });
         ui.add_space(8.0);
@@ -751,6 +751,24 @@ pub fn draw_render_page(ui: &mut Ui, theme: &Theme, s: &mut RenderSettings) -> b
                 ui.label(w::dim(theme, "0–1.0"));
             });
             ui.label(w::dim(theme, "1024² 正交深度图 + 3×3 PCF 软阴影；只压主光直射（漫反射 / 高光），环境光与补光不动。"));
+        });
+        ui.add_space(8.0);
+        card(ui, theme, "环境光遮蔽（SSAO）", None, |ui| {
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "SSAO", 60.0);
+                if w::chip(ui, theme, "开", s.ssao).clicked() {
+                    s.ssao = true;
+                }
+                if w::chip(ui, theme, "关", !s.ssao).clicked() {
+                    s.ssao = false;
+                }
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "强度", 60.0);
+                w::drag_value(ui, &mut s.ssao_strength, 0.01, 70.0);
+                ui.label(w::dim(theme, "0–1.0"));
+            });
+            ui.label(w::dim(theme, "屏幕空间 12 样本半球 + 3×3 模糊，接触处 / 夹角自然变暗；按像素非自发光权重暗化，发光水晶不受影响。"));
         });
         ui.add_space(8.0);
         card(ui, theme, "泛光（Bloom）", None, |ui| {
@@ -1071,6 +1089,7 @@ mod tests {
         let d = RenderSettings::default();
         assert!(d.tonemap && d.bg == 0 && d.bloom > 0.0 && d.vignette > 0.0);
         assert!(d.shadows && d.shadow_strength > 0.0);
+        assert!(d.ssao && d.ssao_strength > 0.0);
         // 干净预设：关掉全部后处理
         let clean = RenderSettings::preset(3);
         assert!(!clean.tonemap && clean.bloom == 0.0 && clean.vignette == 0.0 && clean.bg == 0);
@@ -1084,6 +1103,8 @@ mod tests {
             bg: 9,
             shadows: true,
             shadow_strength: f32::INFINITY,
+            ssao: true,
+            ssao_strength: f32::NAN,
         }
         .sanitized();
         assert_eq!(bad.exposure, 1.0);
@@ -1092,7 +1113,8 @@ mod tests {
         assert_eq!(bad.vignette, 1.0);
         assert_eq!(bad.bg, 2);
         assert_eq!(bad.shadow_strength, 0.78);
-        // 指纹：参数变化 → 键变化（含阴影开关 / 强度）；+0.0 与 -0.0 归一后相同
+        assert_eq!(bad.ssao_strength, 0.65);
+        // 指纹：参数变化 → 键变化（含阴影 / SSAO 开关与强度）；+0.0 与 -0.0 归一后相同
         assert_ne!(d.key(), clean.key());
         let mut no_sh = d;
         no_sh.shadows = false;
@@ -1100,6 +1122,12 @@ mod tests {
         let mut weak_sh = d;
         weak_sh.shadow_strength = 0.3;
         assert_ne!(weak_sh.key(), d.key());
+        let mut no_ao = d;
+        no_ao.ssao = false;
+        assert_ne!(no_ao.key(), d.key());
+        let mut weak_ao = d;
+        weak_ao.ssao_strength = 0.2;
+        assert_ne!(weak_ao.key(), d.key());
         let mut z = clean;
         z.vignette = -0.0;
         assert_eq!(z.key(), clean.key());

@@ -610,6 +610,10 @@ pub struct RenderSettings {
     pub shadows: bool,
     /// 阴影强度（0..=1.0，默认 0.78；只压主光直射，环境光 / 补光不受影响）。
     pub shadow_strength: f32,
+    /// 屏幕空间环境光遮蔽 SSAO（v0.82.0，默认开：12 样本半球 + 3×3 模糊）。
+    pub ssao: bool,
+    /// SSAO 强度（0..=1.0，默认 0.65；按像素环境光权重暗化，自发光不受影响）。
+    pub ssao_strength: f32,
 }
 
 impl Default for RenderSettings {
@@ -623,6 +627,8 @@ impl Default for RenderSettings {
             bg: 0,
             shadows: true,
             shadow_strength: 0.78,
+            ssao: true,
+            ssao_strength: 0.65,
         }
     }
 }
@@ -642,11 +648,12 @@ impl RenderSettings {
         self.vignette = f(self.vignette, 0.0, 1.0, 0.20);
         self.bg = self.bg.min(2);
         self.shadow_strength = f(self.shadow_strength, 0.0, 1.0, 0.78);
+        self.ssao_strength = f(self.ssao_strength, 0.0, 1.0, 0.65);
         self
     }
 
     /// 进缓存键用的整数指纹（f32 用位模式，+0.0 归一）。
-    pub fn key(self) -> [u32; 8] {
+    pub fn key(self) -> [u32; 10] {
         let s = self.sanitized();
         let bits = |v: f32| if v == 0.0 { 0 } else { v.to_bits() };
         [
@@ -658,6 +665,8 @@ impl RenderSettings {
             s.bg as u32,
             s.shadows as u32,
             bits(s.shadow_strength),
+            s.ssao as u32,
+            bits(s.ssao_strength),
         ]
     }
 
@@ -675,6 +684,8 @@ impl RenderSettings {
                 bg: 1,
                 shadows: true,
                 shadow_strength: 0.90,
+                ssao: true,
+                ssao_strength: 0.80,
             },
             2 => Self {
                 exposure: 1.45,
@@ -685,6 +696,8 @@ impl RenderSettings {
                 bg: 2,
                 shadows: true,
                 shadow_strength: 0.55,
+                ssao: true,
+                ssao_strength: 0.45,
             },
             3 => Self {
                 exposure: 1.0,
@@ -695,6 +708,8 @@ impl RenderSettings {
                 bg: 0,
                 shadows: true,
                 shadow_strength: 0.78,
+                ssao: true,
+                ssao_strength: 0.65,
             },
             _ => Self::default(),
         }
@@ -903,6 +918,185 @@ pub fn post_process(
     out
 }
 
+/// 屏幕空间环境光遮蔽（v0.82.0）：拿深度（invz）和视空间法线逐像素做 12 样本半球采样，
+/// 按深度遮挡累积环境光遮蔽，3×3 模糊后用 `ao_w`（非自发光权重）乘进线性 HDR。
+/// 全分辨率、按行带多线程；纯函数（只改 `hdr`），方便单测喂合成深度缓冲。
+fn apply_ssao(
+    hdr: &mut [f32],
+    depth: &[f32],
+    normals: &[f32],
+    ao_w: &[f32],
+    w: u32,
+    h: u32,
+    strength: f32,
+) {
+    let w = w as usize;
+    let h = h as usize;
+    let n = w * h;
+    if n == 0 || w < 2 || h < 2 || hdr.len() < n * 3 || depth.len() < n || normals.len() < n * 3 {
+        return;
+    }
+    let wf = w as f32;
+    let hf = h as f32;
+    let aspect = (wf / hf).max(0.05);
+    // 12 个半球样本（切向圆盘 + 法线朝外），半径由近到远。
+    let mut kernel = [[0.0f32; 3]; 12];
+    for (i, k) in kernel.iter_mut().enumerate() {
+        let t = (i as f32 + 0.5) / 12.0;
+        let phi = i as f32 * 2.399_963;
+        let z = 0.25 + 0.75 * t;
+        let xy = (1.0 - z * z).max(0.0).sqrt();
+        let s = 0.35 + 0.65 * t;
+        *k = [phi.cos() * xy * s, phi.sin() * xy * s, z * s];
+    }
+    let n_threads = std::thread::available_parallelism()
+        .map(|v| v.get())
+        .unwrap_or(4)
+        .clamp(1, 8);
+    let bands = n_threads.min(h).max(1);
+    let band_rows = (h + bands - 1) / bands;
+
+    // 1) 原始 AO：1 = 完全受光，0 = 完全被挡（背景保持 1）。
+    let mut ao_raw = vec![1.0f32; n];
+    std::thread::scope(|scope| {
+        for (bi, chunk) in ao_raw.chunks_mut(band_rows * w).enumerate() {
+            let y0 = bi * band_rows;
+            let rows = chunk.len() / w;
+            scope.spawn(move || {
+                for row in 0..rows {
+                    let y = y0 + row;
+                    let v = (y as f32 + 0.5) / hf;
+                    let ndcy = (1.0 - v * 2.0) * TAN_HALF_FOV;
+                    for x in 0..w {
+                        let i = y * w + x;
+                        let d = depth[i];
+                        if d <= 0.0 {
+                            continue;
+                        }
+                        let z = 1.0 / d;
+                        let no = i * 3;
+                        let nx = normals[no];
+                        let ny = normals[no + 1];
+                        let nz = normals[no + 2];
+                        let nl = (nx * nx + ny * ny + nz * nz).sqrt();
+                        if !nl.is_finite() || nl < 0.5 {
+                            continue;
+                        }
+                        let n = [nx / nl, ny / nl, nz / nl];
+                        let u = (x as f32 + 0.5) / wf;
+                        let p = [
+                            (u * 2.0 - 1.0) * TAN_HALF_FOV * aspect * z,
+                            ndcy * z,
+                            z,
+                        ];
+                        let radius = (z * 0.018).clamp(150.0, 1600.0);
+                        let bias = (radius * 0.035).max(2.0);
+                        // 每像素伪随机旋转采样盘，消除带状重复。
+                        let mut hash = (x as u32)
+                            .wrapping_mul(374_761_393)
+                            .wrapping_add((y as u32).wrapping_mul(668_265_263));
+                        hash = (hash ^ (hash >> 13)).wrapping_mul(1_274_126_177);
+                        let ang = ((hash & 0xffff) as f32 / 65535.0) * std::f32::consts::TAU;
+                        let rv = [ang.cos(), ang.sin(), 0.0];
+                        let dn = rv[0] * n[0] + rv[1] * n[1] + rv[2] * n[2];
+                        let mut t = [rv[0] - n[0] * dn, rv[1] - n[1] * dn, rv[2] - n[2] * dn];
+                        let tl = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+                        if tl < 1e-4 {
+                            t = [1.0, 0.0, 0.0];
+                        } else {
+                            t = [t[0] / tl, t[1] / tl, t[2] / tl];
+                        }
+                        let b = [
+                            n[1] * t[2] - n[2] * t[1],
+                            n[2] * t[0] - n[0] * t[2],
+                            n[0] * t[1] - n[1] * t[0],
+                        ];
+                        let mut occ = 0.0f32;
+                        for kk in kernel.iter() {
+                            let dir = [
+                                t[0] * kk[0] + b[0] * kk[1] + n[0] * kk[2],
+                                t[1] * kk[0] + b[1] * kk[1] + n[1] * kk[2],
+                                t[2] * kk[0] + b[2] * kk[1] + n[2] * kk[2],
+                            ];
+                            let sp = [
+                                p[0] + dir[0] * radius,
+                                p[1] + dir[1] * radius,
+                                p[2] + dir[2] * radius,
+                            ];
+                            if sp[2] <= NEAR_MM {
+                                continue;
+                            }
+                            let su = ((sp[0] / (sp[2] * TAN_HALF_FOV * aspect)) * 0.5 + 0.5) * wf;
+                            let sv = (0.5 - (sp[1] / (sp[2] * TAN_HALF_FOV)) * 0.5) * hf;
+                            if su < 0.0 || sv < 0.0 || su >= wf || sv >= hf {
+                                continue;
+                            }
+                            let si = sv as usize * w + su as usize;
+                            let sd = depth[si];
+                            if sd <= 0.0 {
+                                continue;
+                            }
+                            let sz = 1.0 / sd;
+                            let diff = sp[2] - sz;
+                            if diff > bias {
+                                let range = 1.0 - ((diff - bias) / radius).clamp(0.0, 1.0);
+                                occ += range;
+                            }
+                        }
+                        chunk[row * w + x] = (1.0 - occ / 12.0 * 2.4).clamp(0.0, 1.0);
+                    }
+                }
+            });
+        }
+    });
+
+    // 2) 3×3 盒式模糊（消采样噪点；背景保持 1，不往场景边缘涂黑）。
+    let mut ao_blur = vec![1.0f32; n];
+    std::thread::scope(|scope| {
+        for (bi, chunk) in ao_blur.chunks_mut(band_rows * w).enumerate() {
+            let y0 = bi * band_rows;
+            let rows = chunk.len() / w;
+            let raw = &ao_raw;
+            scope.spawn(move || {
+                for row in 0..rows {
+                    let y = y0 + row;
+                    for x in 0..w {
+                        let i = y * w + x;
+                        if depth[i] <= 0.0 {
+                            continue;
+                        }
+                        let mut sum = 0.0f32;
+                        for dy in -1..=1 {
+                            let yy = (y as i32 + dy).clamp(0, h as i32 - 1) as usize;
+                            for dx in -1..=1 {
+                                let xx = (x as i32 + dx).clamp(0, w as i32 - 1) as usize;
+                                sum += raw[yy * w + xx];
+                            }
+                        }
+                        chunk[row * w + x] = sum / 9.0;
+                    }
+                }
+            });
+        }
+    });
+
+    // 3) 按非自发光权重乘进 HDR：自发光水晶（ao_w≈0）不受影响。
+    for i in 0..n {
+        if depth[i] <= 0.0 {
+            continue;
+        }
+        let wt = ao_w.get(i).copied().unwrap_or(1.0).clamp(0.0, 1.0);
+        if wt <= 0.001 {
+            continue;
+        }
+        let f = 1.0 - strength * (1.0 - ao_blur[i]) * wt;
+        let o = i * 3;
+        hdr[o] *= f;
+        hdr[o + 1] *= f;
+        hdr[o + 2] *= f;
+    }
+}
+
 // ─────────────────────────── 渲染器 ───────────────────────────
 
 #[derive(Clone, PartialEq, Eq)]
@@ -911,8 +1105,8 @@ struct RenderKey {
     h: u32,
     cam: [u32; 6],
     sig: u64,
-    /// v0.80.0：后处理参数指纹（改曝光 / 泛光 / 背景 / 阴影等要重渲）。
-    settings: [u32; 8],
+    /// v0.80.0：渲染设置指纹（改曝光 / 泛光 / 背景 / 阴影 / SSAO 等要重渲）。
+    settings: [u32; 10],
 }
 
 #[derive(Clone)]
@@ -1596,6 +1790,9 @@ impl SceneRenderer {
         // 3) 多线程按扫描带光栅化（线性 HDR RGB f32，每像素 3 个通道）。
         let mut hdr = vec![0.0f32; (w as usize) * (h as usize) * 3];
         let mut depth = vec![0.0f32; (w as usize) * (h as usize)];
+        // v0.82.0：SSAO 用的视空间法线（3 通道）与非自发光权重（1 通道）。
+        let mut normals = vec![0.0f32; (w as usize) * (h as usize) * 3];
+        let mut ao_w = vec![0.0f32; (w as usize) * (h as usize)];
         let n_threads = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4)
@@ -1613,6 +1810,9 @@ impl SceneRenderer {
             w: w as i32,
             h: h as i32,
             eye,
+            cam_r: right,
+            cam_u: up,
+            cam_f: fwd,
             tris: &ptris,
             mats: &mats,
             texs: &tex_list,
@@ -1622,11 +1822,22 @@ impl SceneRenderer {
         std::thread::scope(|scope| {
             let color_chunks = hdr.chunks_mut(band_rows * (w as usize) * 3);
             let depth_chunks = depth.chunks_mut(band_rows * (w as usize));
-            for (bi, (cb, db)) in color_chunks.zip(depth_chunks).enumerate() {
+            let normal_chunks = normals.chunks_mut(band_rows * (w as usize) * 3);
+            let ao_chunks = ao_w.chunks_mut(band_rows * (w as usize));
+            for (bi, (((cb, db), nb), ab)) in color_chunks
+                .zip(depth_chunks)
+                .zip(normal_chunks)
+                .zip(ao_chunks)
+                .enumerate()
+            {
                 let y0 = bi * band_rows;
-                scope.spawn(move || ctx.raster_band(y0, cb, db));
+                scope.spawn(move || ctx.raster_band(y0, cb, db, nb, ab));
             }
         });
+        // 3.5) 屏幕空间环境光遮蔽（v0.82.0）：在 HDR 进后处理前乘进去。
+        if rs.ssao && rs.ssao_strength > 0.001 {
+            apply_ssao(&mut hdr, &depth, &normals, &ao_w, w, h, rs.ssao_strength);
+        }
         // 4) 后处理：曝光 → 泛光 → 暗角 → 色调映射 → sRGB8（v0.80.0）。
         let rgba = post_process(&hdr, &depth, w, h, &self.settings);
 
@@ -1684,6 +1895,10 @@ struct RasterCtx<'a> {
     w: i32,
     h: i32,
     eye: [f32; 3],
+    /// 相机基（世界空间单位向量）：right / up / forward，用于把法线转到视空间给 SSAO。
+    cam_r: [f32; 3],
+    cam_u: [f32; 3],
+    cam_f: [f32; 3],
     tris: &'a [PTri],
     mats: &'a [MatLite],
     texs: &'a [&'a TexImage],
@@ -1692,7 +1907,14 @@ struct RasterCtx<'a> {
 }
 
 impl RasterCtx<'_> {
-    fn raster_band(&self, y0: usize, color_band: &mut [f32], depth_band: &mut [f32]) {
+    fn raster_band(
+        &self,
+        y0: usize,
+        color_band: &mut [f32],
+        depth_band: &mut [f32],
+        normal_band: &mut [f32],
+        ao_band: &mut [f32],
+    ) {
         let w = self.w;
         let rows = depth_band.len() / w as usize;
         let y_start = y0 as i32;
@@ -1716,6 +1938,8 @@ impl RasterCtx<'_> {
                 let row = (py - y_start) as usize;
                 let drow = &mut depth_band[row * w as usize..(row + 1) * w as usize];
                 let crow = &mut color_band[row * w as usize * 3..(row + 1) * w as usize * 3];
+                let nrow = &mut normal_band[row * w as usize * 3..(row + 1) * w as usize * 3];
+                let arow = &mut ao_band[row * w as usize..(row + 1) * w as usize];
                 let fx0 = t.bbox[0] as f32 + 0.5;
                 for px in t.bbox[0]..=t.bbox[2] {
                     let fx = px as f32 + 0.5;
@@ -1741,7 +1965,7 @@ impl RasterCtx<'_> {
                     let uv = [att[0], att[1]];
                     let n = [att[2], att[3], att[4]];
                     let pos = [att[5], att[6], att[7]];
-                    let col = shade(
+                    let (col, ao_w) = shade(
                         mat,
                         tex,
                         uv,
@@ -1755,6 +1979,13 @@ impl RasterCtx<'_> {
                     crow[o] = col[0].clamp(0.0, 64.0);
                     crow[o + 1] = col[1].clamp(0.0, 64.0);
                     crow[o + 2] = col[2].clamp(0.0, 64.0);
+                    // 视空间法线 + 非自发光权重（后面的 SSAO 用）。
+                    let nl = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
+                    let nn = [n[0] / nl, n[1] / nl, n[2] / nl];
+                    nrow[o] = nn[0] * self.cam_r[0] + nn[1] * self.cam_r[1] + nn[2] * self.cam_r[2];
+                    nrow[o + 1] = nn[0] * self.cam_u[0] + nn[1] * self.cam_u[1] + nn[2] * self.cam_u[2];
+                    nrow[o + 2] = nn[0] * self.cam_f[0] + nn[1] * self.cam_f[1] + nn[2] * self.cam_f[2];
+                    arow[xi] = ao_w;
                 }
             }
         }
@@ -1774,7 +2005,7 @@ fn shade(
     eye: [f32; 3],
     shadow: Option<&ShadowMap>,
     shadow_strength: f32,
-) -> [f32; 3] {
+) -> ([f32; 3], f32) {
     let nl = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
     let nn = [n[0] / nl, n[1] / nl, n[2] / nl];
     let mut base = mat.base;
@@ -1822,7 +2053,19 @@ fn shade(
     for k in 0..3 {
         out[k] += spec * KEY_COL[k];
     }
-    out
+    // SSAO 权重：自发光占总亮度的比例越高，遮蔽影响越小（发光水晶保持亮）。
+    let mut em_lum = 0.0f32;
+    let mut tot_lum = 0.0f32;
+    for k in 0..3 {
+        em_lum += (mat.emissive[k] * mat.emissive_strength * 0.85).max(0.0);
+        tot_lum += out[k].max(0.0);
+    }
+    let ao_w = if tot_lum > 1e-4 {
+        (1.0 - (em_lum / tot_lum).clamp(0.0, 1.0)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (out, ao_w)
 }
 
 /// 平滑色调映射（线性 → 显示前压一下高光，避免自发光水晶直接爆成纯白）。
@@ -2059,6 +2302,93 @@ mod tests {
         }
         assert!(changed > 50, "开关阴影后应有明显像素变化，实际 {changed}");
         assert!(sum_on < sum_off, "阴影应整体压暗场景：{sum_off} -> {sum_on}");
+    }
+
+    #[test]
+    fn s85_ssao_flat_plane_is_clean_and_near_occluder_darkens() {
+        let (w, h) = (48u32, 32u32);
+        let n = (w * h) as usize;
+        let plane = 1.0f32 / 1000.0;
+        let mut depth = vec![plane; n];
+        let mut normals = vec![0.0f32; n * 3];
+        for i in 0..n {
+            normals[i * 3 + 2] = -1.0; // 面向相机（视空间 -z）
+        }
+        let ao_w = vec![1.0f32; n];
+        // 1) 纯平面：半球采样都落在同一深度，不应产生任何遮蔽
+        let mut hdr = vec![1.0f32; n * 3];
+        apply_ssao(&mut hdr, &depth, &normals, &ao_w, w, h, 0.8);
+        let min_flat = hdr.iter().cloned().fold(f32::INFINITY, f32::min);
+        let max_flat = hdr.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        assert!(min_flat > 0.995 && max_flat < 1.005, "平面不应被 SSAO 涂黑：{min_flat}..{max_flat}");
+        // 2) 中间竖条更靠近相机（z=900mm，比平面近 100mm）→ 两侧贴边处被遮蔽
+        for y in 0..h as usize {
+            for x in 24..28 {
+                depth[y * w as usize + x] = 1.0 / 900.0;
+            }
+        }
+        let mut hdr = vec![1.0f32; n * 3];
+        apply_ssao(&mut hdr, &depth, &normals, &ao_w, w, h, 0.8);
+        let row = 16usize;
+        let near = (row * w as usize + 22) * 3; // 竖条左侧 2px
+        let far = (row * w as usize + 3) * 3; // 远离竖条
+        assert!(hdr[near] < 0.95, "靠近凸起处应被暗化，实际 {}", hdr[near]);
+        assert!(hdr[far] > 0.995, "远离遮挡处应保持受光，实际 {}", hdr[far]);
+        // 3) 全自发光权重 0：SSAO 不得暗化任何像素
+        let zero_w = vec![0.0f32; n];
+        let mut hdr = vec![1.0f32; n * 3];
+        apply_ssao(&mut hdr, &depth, &normals, &zero_w, w, h, 0.8);
+        assert!(hdr.iter().all(|v| (*v - 1.0).abs() < 1e-5), "自发光像素不应被 SSAO 暗化");
+        // 4) 强度 0：等价于关闭
+        let mut hdr = vec![1.0f32; n * 3];
+        apply_ssao(&mut hdr, &depth, &normals, &ao_w, w, h, 0.0);
+        assert!(hdr.iter().all(|v| (*v - 1.0).abs() < 1e-5));
+    }
+
+    #[test]
+    fn s85_ssao_toggle_changes_real_scene_pixels_but_keeps_emissive_crystals() {
+        let src = assets_dir().join("scenes/crystal_slice.scene");
+        let k = crate::kernel_scene::open_for_test(&src).expect("打开真实场景");
+        let mut r = SceneRenderer::new(Some(&assets_dir()));
+        let mut cam = k.cam;
+        cam.dist = 18_000.0;
+        // 关掉阴影 / 后处理，单独看 SSAO：干净基线 vs 开 SSAO
+        r.settings = crate::render3d::RenderSettings::preset(3);
+        r.settings.shadows = false;
+        r.settings.ssao = false;
+        let (off, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        r.settings.ssao = true;
+        r.settings.ssao_strength = 0.8;
+        let (on, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        let mut changed = 0usize;
+        let mut sum_off = 0u64;
+        let mut sum_on = 0u64;
+        let mut cyan_off = 0usize;
+        let mut cyan_on = 0usize;
+        for (a, b) in off.chunks_exact(4).zip(on.chunks_exact(4)) {
+            if a[3] == 0 && b[3] == 0 {
+                continue;
+            }
+            let da = a[0] as i32 + a[1] as i32 + a[2] as i32;
+            let db = b[0] as i32 + b[1] as i32 + b[2] as i32;
+            if (da - db).abs() > 6 {
+                changed += 1;
+            }
+            sum_off += da.max(0) as u64;
+            sum_on += db.max(0) as u64;
+            if a[2] > 180 && a[1] > 150 && a[0] < 190 {
+                cyan_off += 1;
+            }
+            if b[2] > 180 && b[1] > 150 && b[0] < 190 {
+                cyan_on += 1;
+            }
+        }
+        assert!(changed > 30, "开关 SSAO 后应有明显像素变化，实际 {changed}");
+        assert!(sum_on < sum_off, "SSAO 应整体压暗非自发光像素：{sum_off} -> {sum_on}");
+        assert!(
+            cyan_on + 3 >= cyan_off,
+            "自发光亮青色水晶像素不应被 SSAO 明显吃掉：{cyan_off} -> {cyan_on}"
+        );
     }
 
 }

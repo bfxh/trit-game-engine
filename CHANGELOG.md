@@ -1,6 +1,16 @@
 # 更新日志
 # 更新日志
 
+## v0.82.0 — 2026-12-24
+
+### 第 85 轮：SSAO 环境光遮蔽（12 样本半球 + 3×3 模糊）
+- **屏幕空间环境光遮蔽**（`editor-app/src/render3d.rs` 新增 `apply_ssao`）：全分辨率深度（存 `invz`）+ 视空间法线缓冲 + 非自发光权重缓冲；每像素 12 个半球样本（黄金角分布、半径随样本序号增大，按像素 hash 旋转采样盘），半径 `(z × 0.018).clamp(150, 1600) mm`、bias `(radius × 0.035).max(2)`，投影采样点深度差落在 radius 内按距离衰减累加遮蔽，`ao = (1 - occ/12 × 2.4).clamp(0,1)`；3×3 盒式模糊去噪（背景保持 1）后按 `f = 1 - strength × (1 - ao) × wt` 乘进 HDR；按行带 `std::thread::scope` 并行。
+- **自发光保护**：`shade()` 返回值扩为 `([f32; 3], f32)`，第二项 `ao_w = 1 - 自发光亮度 / 总亮度`（全自发光时 0）；发光水晶不参与 SSAO 暗化，普通地板 / 石塔 / 雕塑正常受遮蔽。
+- **`RenderSettings` 扩展**：新增 `ssao: bool`（默认 `true`）、`ssao_strength: f32`（0..=1.0，默认 0.65，NaN 回 0.65）；`key() -> [u32; 10]` 把 SSAO 开关与强度加入渲染缓存指纹；预设：默认 0.65、电影 0.80、明亮 0.45、干净 0.65。`RasterCtx` 新增 `cam_r / cam_u / cam_f` 把世界法线转到视空间写入法线缓冲；`render_pixels_subset` 新增 `normals` / `ao_w` 两个缓冲，`raster_band` 同步写入。
+- **右栏「渲染」页新增「环境光遮蔽（SSAO）」卡**（位于「阴影」与「泛光（Bloom）」之间）：`SSAO` 开 / 关 chip、`强度` `drag_value 0.01` 范围 0–1.0、说明「屏幕空间 12 样本半球 + 3×3 模糊，接触处 / 夹角自然变暗；按像素非自发光权重暗化，发光水晶不受影响」；顶部说明更新为「主光方向阴影（3×3 PCF）→ SSAO 环境光遮蔽 → 曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB」。`ui.toml` `[render]` 新增 `ssao` / `ssao_strength`，旧档缺字段自动默认。
+- **验收**：`cargo test -p editor-core -p ui-kit -p editor-app --offline`：editor-core **47 passed**、ui-kit **3 passed**、editor-app **172 passed / 0 failed / 1 ignored**；`cargo check -p editor-app --tests --offline` 0 warning。新增单测：`render3d::tests::s85_ssao_flat_plane_is_clean_and_near_occluder_darkens`（平面不受遮蔽、近处凸起旁变暗、远处不变、自发光权重 0 不变、强度 0 等价关闭）、`render3d::tests::s85_ssao_toggle_changes_real_scene_pixels_but_keeps_emissive_crystals`（真实 crystal_slice 开关 SSAO 像素明显变化、整体压暗、亮青水晶不被吃掉）；`insp_pages::tests::s83_render_settings_presets_and_sanitize` 补 SSAO 默认 / 夹紧 / 指纹；`persist` 测试过滤 `ssao` 行。实拍 `shots/s85-01-render-ssao.png`（SSAO 开，右栏「环境光遮蔽（SSAO）」卡完整可见，29.3 ms · 83 FPS）、`s85-02-render-ssao-off.png`（同一视角 SSAO 关，23.2 ms · 86 FPS，关 chip 高亮）。
+- **边界**：SSAO 为屏幕空间近似（只压几何像素的 HDR，不改变阴影 / 后处理数学）；每帧全分辨率 12 样本 + 3×3 模糊，约增加 6 ms（790×620）；半径 / 样本数 / 质量档未开放给用户调；全局光照 / IBL 仍未做。
+
 ## v0.81.0 — 2026-12-24
 
 ### 第 84 轮：主光方向阴影（Shadow Map + 3×3 PCF 软阴影）
