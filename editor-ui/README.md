@@ -4619,3 +4619,44 @@ ender.asset / prefab.source / prefab.base / name / transform → 外观资源 / 
 | `editor-ui/Cargo.toml` / `Cargo.lock` / `VERSION` / `CHANGELOG.md` / 根 `README.md` | 版本 0.74.2 与说明 |
 | `editor-ui/shots/s77-*.png`、`shots/README.md` | 6 张审计截图与说明 |
 | `C:\Users\lbx13\Desktop\引擎编辑器.exe`、`dist\TRIT-Editor-0.74.2-*` | v0.74.2 桌面 exe、ZIP、Setup |
+
+## §77 v0.75.0：换贴图（PNG 文件级材质替换）
+
+> 目标：补上 v0.74.1/0.74.2 一直标注的能力边界——不再只能 UV 裁切 + 调色，允许用任意 PNG 替换整套特效或单个拆出来组件的原材质。
+
+### ① 逻辑与数据
+
+- **数据**：`VfxClip.tex_override: String`（空 = 原贴图）；`VfxClipDoc.tex_override`（`#[serde(default)]`，旧工程缺字段自动补空）随 `project.toml` 落盘；`clips_equal` 纳入比较，保证撤销 / 重做能回退贴图；`RenderClip.tex_override` 传给视口与导出。
+- **目标解析** `VfxState::tex_override_target_index`：优先 `selected_clip`；没选且当前特效只有 1 个整套片段 → 该片段；已拆成多层又没选 → `None`（提示先选组件，避免同一张图叠 8 次）。整套换贴图后拆层，子片段清空 `tex_override`，不复制同一张图。
+- **校验** `apply_tex_override_to_target`：路径去引号 / 空白 → 文件存在 → 扩展名必须是 `.png` → `image::open` 可解码且宽高 > 0 → 最长边 ≤ 16384；成功后记一次撤销快照 `换贴图`；`restore_tex_override` 清空并记 `还原原贴图` 撤销步。
+- **渲染** `vfx_render::draw_custom_override`：替换片段不再走原材质，改画用户 PNG；保持原色与宽高比，居中适配到占地范围（外部序列帧用 `sheet.world * 1.15`，其余 2.4 m；贴地类按地面透视铺放，其它为面向相机立牌）；沿用 `with_effect` 的位置 / 缩放、`push_uv_crop` 的内容拆分、亮度 / 强度关键帧 / 淡入淡出、混合模式（像素级 `apply_blend` 烘焙进缓存）与导出。颜色滑块 / 高光不会给自定义图重新着色（UI 弹窗已注明）。
+- **缓存** `vfx_custom_tex`：key = 路径 + 文件大小 + mtime + 混合模式；最长边 > 2048 先等比缩小；缓存上限 24 条（超出清空）。
+- **入口**：视口右键菜单在「还原整张材质」后加「换贴图（PNG）…」（着色器无贴图，不显示；自定义图存在时多一行「还原原贴图」）；右栏「位置与大小」内容拆分下方加「组件贴图 原贴图 / 自定义：xxx.png + 换贴图… + 还原原贴图」；弹窗 `show_tex_dialog` 支持粘贴路径、Enter 提交、错误内联显示、还原按钮。
+- **着色器**：`kind_has_texture` 对实时 GLSL 特效返回 false，UI 提示「实时着色器由 GLSL 现算，没有贴图可换」。
+
+### ② 真机验证（release exe，隔离 `EDITOR_DATA_DIR`，1440×900，7 张 `shots/s78-*.png`）
+
+- 视口右键菜单出现「换贴图（PNG）…」（`s78-01`），打开弹窗（`s78-02`）。
+- 火焰整套换 256×256 透明底测试 PNG（青菱形 + 品红内菱形 + 白圆）：视口只剩自定义贴图，透明区域正常透出地面与舞台（`s78-03`）；Ctrl+S 保存后不挂 `EDITOR_VIEW` 钩子重启，仍显示自定义贴图且底部「已保存」（`s78-04`）。
+- 换贴图后再内容拆分「只留右半」：贴图从中间切开，右半仍保持形状（`s78-05`）。
+- 右栏「位置与大小 → 组件贴图」显示「自定义：s78-custom.png」+「换贴图…」+「还原原贴图」（`s78-06`）。
+- 拆为 8 个独立图层后选中「体积火团」换贴图：只有这一层变自定义 PNG，其余 7 层（烟柱 / 火星余烬 / 地面火环等）仍是原火焰（`s78-07`）。
+
+### ③ 测试 / 版本 / 打包
+
+- 新增单测 `s78_tex_override_targets_undo_persist_and_split_safe`：整套换贴图 → 渲染列表带路径 → 存盘 / 重开保留 → 撤销 / 重做 → 拆 8 层清空且未选中拒绝 → 选中单层可换 → 还原 → 不存在 / 非 PNG 报错。
+- `cargo test -p editor-app --offline`：**152 passed / 0 failed / 1 ignored**；`cargo check -p editor-app --tests --offline`：0 warning。
+- workspace 版本升至 **0.75.0**；`scripts/update-desktop.ps1` 重出桌面 `引擎编辑器.exe`；`scripts/package-editor.ps1 -SkipBuild` 重出 `dist/TRIT-Editor-0.75.0-windows-x64.zip` 与 `dist/TRIT-Editor-0.75.0-Setup.exe`。
+- 边界：单张静态 PNG 替代片段材质，不解析序列帧图集 / GIF；非 PNG 暂不支持。
+
+### ④ 改动文件
+
+| 文件 | 改动 |
+|---|---|
+| `editor-ui/editor-core/src/project.rs` | `VfxClipDoc.tex_override`（serde default） |
+| `editor-app/src/vfx.rs` | clip 字段 / 持久化 / 目标解析 / 校验 / 撤销 / 弹窗 / 右栏与右键入口 / 单测 |
+| `editor-app/src/vfx_render.rs` | `RenderClip.tex_override`、`vfx_custom_tex` 缓存、`draw_custom_override`、`draw_effect` 分流 |
+| `editor-app/src/cmd.rs` | `Exec::VfxTexPick` / `Exec::VfxTexRestore` |
+| `editor-ui/Cargo.toml` / `Cargo.lock` / `VERSION` / `CHANGELOG.md` / 根 `README.md` | 版本 0.75.0 与说明 |
+| `editor-ui/shots/s78-*.png`、`shots/README.md` | 7 张截图与说明 |
+| `C:\Users\lbx13\Desktop\引擎编辑器.exe`、`dist\TRIT-Editor-0.75.0-*` | v0.75.0 桌面 exe、ZIP、Setup |

@@ -1192,6 +1192,9 @@ pub enum Exec {
     VfxClipOnly(usize, usize),
     /// 第 76 轮 · 恢复被隐藏 / 孤立的全部组件
     VfxShowAllComponents,
+    /// 第 78 轮 · 换贴图：打开 PNG 选择弹窗 / 还原原贴图
+    VfxTexPick,
+    VfxTexRestore,
 }
 
 pub fn run_exec(app: &mut EditorApp, ex: Exec) {
@@ -1450,6 +1453,15 @@ pub fn run_exec(app: &mut EditorApp, ex: Exec) {
                 "当前已是全部显示"
             });
         }
+        Exec::VfxTexPick => {
+            if let Err(e) = app.vfx.open_tex_dialog() {
+                app.toast(e);
+            }
+        }
+        Exec::VfxTexRestore => match app.vfx.restore_tex_override() {
+            Ok(m) => app.toast(m),
+            Err(e) => app.toast(e),
+        },
     }
 }
 

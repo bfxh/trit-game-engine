@@ -215,6 +215,8 @@ pub struct VfxClipDoc {
     pub group: u32,
     /// 第 40 轮：参数关键帧（强度 / 大小 / 色相 / 亮度）
     pub keys: Vec<VfxKeyDoc>,
+    /// 第 78 轮 · 换贴图：这个片段用用户指定的 PNG 贴图替代原材质（空 = 原贴图）
+    pub tex_override: String,
 }
 
 impl Default for VfxClipDoc {
@@ -236,6 +238,7 @@ impl Default for VfxClipDoc {
             locked: false,
             group: 0,
             keys: Vec::new(),
+            tex_override: String::new(),
         }
     }
 }

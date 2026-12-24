@@ -3770,12 +3770,161 @@ fn draw_builtin(
     }
 }
 
-fn draw_effect(painter: &Painter, pr: &Proj, p: &VfxParams, t: f32, tex: &VfxTex, pass: usize) {
+/// 第 78 轮 · 换贴图：取用户指定 PNG 的 egui 句柄（按路径 + 文件大小 + 修改时间 + 混合模式缓存）。
+/// 读不到 / 解码失败返回 None，调用方安静跳过（界面弹窗会先校验并报错）。
+fn vfx_custom_tex(ctx: &Context, path: &str, blend: u8) -> Option<TextureHandle> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let blend = blend & 3;
+    let key = format!("{path}|{}|{mtime}|{blend}", meta.len());
+    let id = Id::new("vfx_custom_override_tex_v1");
+    if let Some(h) = ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<std::collections::HashMap<String, TextureHandle>>(id)
+            .get(&key)
+            .cloned()
+    }) {
+        return Some(h);
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let mut img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    // 超大 PNG 先等比缩到最长边 2048，避免一张图吃掉几百 MB 显存
+    let (w0, h0) = img.dimensions();
+    let max_side = w0.max(h0);
+    if max_side > 2048 {
+        let s = 2048.0 / max_side as f32;
+        let nw = (w0 as f32 * s).round().max(1.0) as u32;
+        let nh = (h0 as f32 * s).round().max(1.0) as u32;
+        img = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
+    }
+    let (w, h) = img.dimensions();
+    let mut px = img.into_raw();
+    if blend != 0 {
+        for c in px.chunks_exact_mut(4) {
+            if c[3] == 0 {
+                continue;
+            }
+            let a = c[3] as f32 / 255.0;
+            let (rgb, a2) = apply_blend([c[0], c[1], c[2]], a, blend);
+            c[0] = rgb[0];
+            c[1] = rgb[1];
+            c[2] = rgb[2];
+            c[3] = (a2.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        }
+    }
+    let img = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
+    let handle = ctx.load_texture("vfx_custom_override", img, TextureOptions::LINEAR);
+    ctx.data_mut(|d| {
+        let m = d.get_temp_mut_or_default::<std::collections::HashMap<String, TextureHandle>>(id);
+        if m.len() >= 24 {
+            m.clear();
+        }
+        m.insert(key, handle.clone());
+    });
+    Some(handle)
+}
+
+/// 换贴图后的默认占地尺寸（米）与是否贴地。
+fn override_footprint(p: &VfxParams) -> (f32, bool) {
+    if p.kind >= 8 {
+        let lib = crate::vfx_lib::lib();
+        if let Some(ext) = lib.effects.get(p.kind - 8) {
+            if let Some(s) = &ext.sheet {
+                return ((s.world * 1.15).clamp(0.6, 8.0), s.flat);
+            }
+            let only_flat = !ext.layers.is_empty()
+                && ext.defs.len() == ext.layers.len()
+                && ext.defs.iter().all(|d| d.track == 2);
+            return (2.4, only_flat);
+        }
+    }
+    (2.4, p.kind == 5)
+}
+
+/// 第 78 轮 · 换贴图：用用户 PNG 替代这个片段的原材质（保留亮度和内容裁切 / 混合模式；原色不改动）。
+/// 贴地类（法阵 / 地面序列帧）按地面透视铺放，其余画成面向相机、保持宽高比的立牌。
+fn draw_custom_override(
+    painter: &Painter,
+    pr: &Proj,
+    p: &VfxParams,
+    path: &str,
+    pass: usize,
+) {
+    let (extent, flat) = override_footprint(p);
+    if flat {
+        if pass != 0 {
+            return;
+        }
+    } else if pass != 1 {
+        return;
+    }
+    let gain = (p.brightness / 1.4).clamp(0.15, 2.5) * p.gain_mul.clamp(0.0, 1.0);
+    if gain <= 0.001 {
+        return;
+    }
+    let Some(tex) = vfx_custom_tex(painter.ctx(), path, p.blend) else {
+        return;
+    };
+    let dim = tex.size_vec2();
+    let aspect = (dim.x / dim.y.max(1.0)).clamp(0.05, 20.0);
+    let crop = clamp_uv_crop(p.uv_crop);
+    let uv = [0.0, 0.0, 1.0, 1.0];
+    let col = col_plain([255, 255, 255], gain.clamp(0.0, 1.0));
+    let mut batch = Batch::new(&tex);
+    if flat {
+        let r = (extent * 0.5).max(0.06);
+        let (hx, hz) = if aspect >= 1.0 {
+            (r, r / aspect)
+        } else {
+            (r * aspect, r)
+        };
+        let (x0, x1) = (-hx + 2.0 * hx * crop[0], -hx + 2.0 * hx * crop[2]);
+        let (z0, z1) = (-hz + 2.0 * hz * crop[1], -hz + 2.0 * hz * crop[3]);
+        let corner = |dx: f32, dz: f32| pr.p([dx, 0.025, dz]);
+        let pts = [
+            corner(x0, z0),
+            corner(x1, z0),
+            corner(x0, z1),
+            corner(x1, z1),
+        ];
+        batch.push_quad(pts, apply_uv_crop(uv, crop), col);
+    } else {
+        let cy = (extent * 0.42).clamp(0.65, 1.45);
+        let (c, f) = pr.pt(0.0, cy, 0.0);
+        let max_half = (extent * 0.5 * pr.ppm * f).max(4.0);
+        let mut half_h = max_half;
+        let mut half_w = half_h * aspect;
+        if half_w > max_half {
+            half_h *= max_half / half_w;
+            half_w = max_half;
+        }
+        batch.push_uv_crop(c, vec2(half_w, half_h), 0.0, uv, crop, col);
+    }
+    batch.flush(painter);
+}
+
+fn draw_effect(
+    painter: &Painter,
+    pr: &Proj,
+    p: &VfxParams,
+    t: f32,
+    tex: &VfxTex,
+    pass: usize,
+    tex_override: &str,
+) {
     // 这一层的材质混合：离开函数（正常返回或提前 return）自动还原
     let _blend = BlendGuard::set(p.blend);
     // 片段自己的「位置 + 缩放」：整套配方（光效 / 粒子 / 法阵）一起平移放大
     let epr = pr.with_effect(p);
     let pr = &epr;
+    if !tex_override.is_empty() {
+        draw_custom_override(painter, pr, p, tex_override, pass);
+        return;
+    }
     if p.kind >= 8 {
         draw_external(painter, pr, p, t, pass);
         return;
@@ -5462,9 +5611,9 @@ pub fn vfx_viewport(
         col_a(p.graded(), 0.075 * gain),
     );
     sp.emit(painter);
-    draw_effect(painter, &pr, p, t, &tex, 0);
+    draw_effect(painter, &pr, p, t, &tex, 0, "");
     draw_stage_actor(painter, &pr, p, stage);
-    draw_effect(painter, &pr, p, t, &tex, 1);
+    draw_effect(painter, &pr, p, t, &tex, 1, "");
     draw_vignette(painter, rect, false);
     painter.rect_stroke(
         rect,
@@ -5507,8 +5656,8 @@ pub fn vfx_thumb(painter: &Painter, rect: Rect, p: &VfxParams, t: f32) {
         col_a(pp.graded(), 0.10 * gain),
     );
     sp.emit(painter);
-    draw_effect(painter, &pr, &pp, t, &tex, 0);
-    draw_effect(painter, &pr, &pp, t, &tex, 1);
+    draw_effect(painter, &pr, &pp, t, &tex, 0, "");
+    draw_effect(painter, &pr, &pp, t, &tex, 1, "");
     draw_vignette(painter, rect, true);
 }
 
@@ -5569,6 +5718,8 @@ pub struct RenderClip {
     pub keys: Vec<Keyframe>,
     /// 第 56 轮：分层视图里被隐藏 / 被「仅看此层」排除的片段不参与渲染与点选。
     pub hidden: bool,
+    /// 第 78 轮 · 换贴图：用户指定 PNG 路径（空 = 用原材质）。只作用于这个片段。
+    pub tex_override: String,
 }
 
 /// 淡入淡出曲线：把淡入 / 淡出进度 `u`（0–1）映射到权重（0–1）。
@@ -5704,16 +5855,16 @@ pub fn vfx_viewport_clips(
     };
 
     // 当前时刻生效的片段（只算一次；地面反馈 / 前后景共用）
-    let mut active_now: Vec<(VfxParams, f32)> = Vec::new();
+    let mut active_now: Vec<(VfxParams, f32, &str)> = Vec::new();
     for c in clips {
         let mut p = base.clone();
         if let Some(local) = active(c, &mut p) {
-            active_now.push((p, local));
+            active_now.push((p, local, c.tex_override.as_str()));
         }
     }
     // 第 53 轮：地面互动动效（同一特效多层只画一次，放在所有特效层之前、人物之后仍可见）
     let mut seen_floor = std::collections::HashSet::new();
-    for (p, local) in &active_now {
+    for (p, local, _) in &active_now {
         if p.floor_fx & 3 != 0 {
             let sig = floor_fx_sig(p, *local);
             if seen_floor.insert(sig) {
@@ -5721,12 +5872,12 @@ pub fn vfx_viewport_clips(
             }
         }
     }
-    for (p, local) in &active_now {
-        draw_effect(painter, &pr, p, *local, &tex, 0);
+    for (p, local, tex_override) in &active_now {
+        draw_effect(painter, &pr, p, *local, &tex, 0, tex_override);
     }
     draw_stage_actor(painter, &pr, base, stage);
-    for (p, local) in &active_now {
-        draw_effect(painter, &pr, p, *local, &tex, 1);
+    for (p, local, tex_override) in &active_now {
+        draw_effect(painter, &pr, p, *local, &tex, 1, tex_override);
     }
     draw_vignette(painter, rect, false);
     painter.rect_stroke(

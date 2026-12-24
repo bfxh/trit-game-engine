@@ -387,6 +387,8 @@ pub struct VfxClip {
     pub group: u32,
     /// 第 40 轮：参数关键帧（强度 / 大小 / 色相 / 亮度，t = 相对片段起点秒）。
     pub keys: Vec<paint::Keyframe>,
+    /// 第 78 轮 · 换贴图：用户指定的 PNG 路径（空 = 用原材质）。只替换这一个片段。
+    pub tex_override: String,
 }
 
 /// 第 40 轮：参数关键帧属性（0 强度 · 1 大小 · 2 色相 · 3 亮度）。
@@ -710,6 +712,7 @@ fn clips_equal(a: &[VfxClip], b: &[VfxClip]) -> bool {
                 && x.locked == y.locked
                 && x.group == y.group
                 && keys_equal(&x.keys, &y.keys)
+                && x.tex_override == y.tex_override
                 && x.params == y.params
         })
 }
@@ -1189,6 +1192,10 @@ pub struct VfxState {
     pub model_dialog_open: bool,
     pub model_dialog_input: String,
     pub model_dialog_error: Option<String>,
+    /// 第 78 轮 · 换贴图弹窗：输入 PNG 路径，替换当前片段材质（可还原）。
+    pub tex_dialog_open: bool,
+    pub tex_dialog_input: String,
+    pub tex_dialog_error: Option<String>,
     /// 视口舞台相机（第 50 轮）：中键拖动平移 / Shift+中键环绕 / Ctrl+中键远近 / 中键双击复位；
 /// 随 `ui.toml` 落盘（`vfx_cam_*`），重启还原。
     pub cam: crate::vfx_render::VfxCam,
@@ -1390,6 +1397,9 @@ impl VfxState {
             model_dialog_open: false,
             model_dialog_input: String::new(),
             model_dialog_error: None,
+            tex_dialog_open: false,
+            tex_dialog_input: String::new(),
+            tex_dialog_error: None,
             cam: crate::vfx_render::VfxCam::DEFAULT,
             color: [255, 150, 60],
             hue: 0.0,
@@ -2101,6 +2111,128 @@ impl VfxState {
         Ok(format!("已还原整张材质（{changed} 个组件）"))
     }
 
+    /// 第 78 轮 · 换贴图：这个片段的 kind 是否有可替换的位图材质（着色器是 GLSL 现算，没有贴图）。
+    pub fn kind_has_texture(kind: usize) -> bool {
+        kind < KIND_KEYS.len()
+            || crate::vfx_lib::lib()
+                .effects
+                .get(kind.saturating_sub(KIND_KEYS.len()))
+                .map_or(false, |e| e.shader.is_none())
+    }
+
+    /// 第 78 轮 · 换贴图的作用对象：优先选中的片段；没选且当前特效只有一个整套片段 → 该片段；
+    /// 已拆成多层又没选中任何层 → None（避免同一张图叠 8 次，提示先选一个组件）。
+    pub fn tex_override_target_index(&self) -> Option<usize> {
+        if let Some(i) = self.selected_clip {
+            if i < self.clips.len() {
+                return Some(i);
+            }
+        }
+        let same: Vec<usize> = self
+            .clips
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.kind == self.selected)
+            .map(|(i, _)| i)
+            .collect();
+        if same.len() == 1 {
+            Some(same[0])
+        } else {
+            None
+        }
+    }
+
+    /// 当前作用片段的自定义贴图路径（空 = 原贴图）。
+    pub fn current_tex_override(&self) -> Option<String> {
+        self.tex_override_target_index()
+            .and_then(|i| self.clips.get(i))
+            .map(|c| c.tex_override.clone())
+            .filter(|s| !s.is_empty())
+    }
+
+    /// 打开换贴图弹窗：校验目标存在且不是着色器。
+    pub fn open_tex_dialog(&mut self) -> Result<(), String> {
+        let Some(i) = self.tex_override_target_index() else {
+            return Err("先在时间线选中要换贴图的组件（整套已拆层时不能一次全换）".into());
+        };
+        let kind = self.clips[i].kind;
+        if !Self::kind_has_texture(kind) {
+            return Err("这套是实时着色器（GLSL）现算的，没有贴图可换".into());
+        }
+        self.tex_dialog_open = true;
+        self.tex_dialog_error = None;
+        if self.tex_dialog_input.trim().is_empty() {
+            self.tex_dialog_input = self.clips[i].tex_override.clone();
+        }
+        Ok(())
+    }
+
+    /// 第 78 轮 · 换贴图：用 PNG 替换当前片段的原材质（可撤销；保存后随工程保留）。
+    pub fn apply_tex_override_to_target(&mut self, raw_path: &str) -> Result<String, String> {
+        let Some(i) = self.tex_override_target_index() else {
+            return Err("先在时间线选中要换贴图的组件（整套已拆层时不能一次全换）".into());
+        };
+        let kind = self.clips[i].kind;
+        if !Self::kind_has_texture(kind) {
+            return Err("这套是实时着色器（GLSL）现算的，没有贴图可换".into());
+        }
+        let cleaned = raw_path.trim().trim_matches('"').trim();
+        if cleaned.is_empty() {
+            return Err("请先填写 PNG 贴图路径".into());
+        }
+        let path = std::path::PathBuf::from(cleaned);
+        if !path.is_file() {
+            return Err(format!("找不到图片：{}", path.display()));
+        }
+        let is_png = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map_or(false, |e| e.eq_ignore_ascii_case("png"));
+        if !is_png {
+            return Err("只支持 PNG 贴图（.png）；透明底 PNG 最合适".into());
+        }
+        let img = image::open(&path).map_err(|e| format!("PNG 打不开：{e}"))?;
+        let (w, h) = (img.width(), img.height());
+        if w == 0 || h == 0 {
+            return Err("PNG 尺寸为 0，无法使用".into());
+        }
+        if w.max(h) > 16384 {
+            return Err(format!("PNG 太大（{w}×{h}），最长边请 ≤ 16384"));
+        }
+        let path_str = path.display().to_string();
+        if self.clips.get(i).map(|c| c.tex_override.as_str()) == Some(path_str.as_str()) {
+            return Ok("已在使用这张贴图，无需重复替换".into());
+        }
+        let before = self.undo_snapshot("换贴图");
+        if let Some(c) = self.clips.get_mut(i) {
+            c.tex_override = path_str;
+        }
+        self.commit_undo(Some(before));
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("贴图.png");
+        Ok(format!(
+            "已换贴图：{name}（{w}×{h}）· 覆盖当前组件原材质 · 可点「还原原贴图」"
+        ))
+    }
+
+    /// 第 78 轮 · 还原原贴图（撤销可回退）。
+    pub fn restore_tex_override(&mut self) -> Result<String, String> {
+        let Some(i) = self.tex_override_target_index() else {
+            return Err("先在时间线选中要还原贴图的组件".into());
+        };
+        if self.clips.get(i).map_or(true, |c| c.tex_override.is_empty()) {
+            return Ok("当前已经是原贴图".into());
+        }
+        let before = self.undo_snapshot("还原原贴图");
+        if let Some(c) = self.clips.get_mut(i) {
+            c.tex_override.clear();
+        }
+        self.commit_undo(Some(before));
+        Ok("已还原原贴图".into())
+    }
+
     /// 当前选中组件（或当前特效全部组件）是否已经有材质裁切。
     pub fn selected_content_cropped(&self) -> bool {
         let s = self.selected_list();
@@ -2196,6 +2328,25 @@ impl VfxState {
             CtxItem::new("还原整张材质", Exec::VfxContentRestore)
                 .checked(!cropped),
         );
+        // 第 78 轮 · 换贴图：单个组件 / 整套片段换成自定义 PNG（着色器没有贴图，不显示）
+        let tex_available = self
+            .tex_override_target_index()
+            .and_then(|i| self.clips.get(i))
+            .map_or(false, |c| Self::kind_has_texture(c.kind));
+        if tex_available {
+            let custom = self.current_tex_override().is_some();
+            items.push(CtxItem::new(
+                if custom {
+                    "换贴图（PNG）… · 当前为自定义贴图"
+                } else {
+                    "换贴图（PNG）…"
+                },
+                Exec::VfxTexPick,
+            ));
+            if custom {
+                items.push(CtxItem::new("还原原贴图", Exec::VfxTexRestore));
+            }
+        }
         if let Some(i) = clip {
             if let Some(c) = self.clips.get(i) {
                 if !c.is_whole() {
@@ -3559,6 +3710,7 @@ impl VfxState {
                     .iter()
                     .map(|k| editor_core::project::VfxKeyDoc { prop: k.prop, t: k.t, v: k.v })
                     .collect(),
+                tex_override: c.tex_override.clone(),
             })
             .collect()
     }
@@ -3662,6 +3814,7 @@ impl VfxState {
                 locked,
                 group,
                 keys,
+                tex_override: d.tex_override.trim().to_string(),
             });
         }
         self.clips = out;
@@ -3718,6 +3871,7 @@ impl VfxState {
             locked: false,
             group: 0,
             keys: Vec::new(),
+            tex_override: String::new(),
         });
     }
 
@@ -3913,6 +4067,7 @@ impl VfxState {
             locked: false,
             group: 0,
             keys: Vec::new(),
+            tex_override: String::new(),
         });
         self.selected_clip = Some(self.clips.len() - 1);
         self.selected_clips = vec![self.clips.len() - 1];
@@ -3941,6 +4096,10 @@ impl VfxState {
                 cp.layer = l;
                 cp.params = c.params.clone();
                 cp.params.layers = 1u32 << l;
+                // 整套换过贴图时拆层不复制同一张图（否则 8 层叠 8 次）；拆完按原组件显示，可单独再换
+                if c.is_whole() {
+                    cp.tex_override.clear();
+                }
                 cp
             })
             .collect();
@@ -4749,6 +4908,7 @@ impl VfxState {
                     fade_out_curve: VfxClip::clamp_out_fade_curve(c.fade_out_curve),
                     keys: c.keys.clone(),
                     hidden,
+                    tex_override: c.tex_override.clone(),
                 }
             })
             .collect()
@@ -8752,6 +8912,8 @@ impl EditorApp {
         let mut clip_dup_side = false;
         let mut content_crop: Option<CropMode> = None;
         let mut content_restore = false;
+        let mut tex_pick = false;
+        let mut tex_restore = false;
         let mut arr_layout: Option<ArrayLayout> = None;
         let mut clip_del = false;
         let mut clip_deselect = false;
@@ -9361,6 +9523,50 @@ impl EditorApp {
                                             .clicked()
                                         {
                                             content_restore = true;
+                                        }
+                                    });
+                                    // 第 78 轮 · 换贴图：用任意 PNG 替换这个组件（整套或单个拆出来的层）的材质
+                                    ui.add_space(4.0);
+                                    let tex_target = vfx.tex_override_target_index();
+                                    let tex_kind = tex_target.and_then(|i| vfx.clips.get(i)).map(|c| c.kind);
+                                    let tex_cur = tex_target
+                                        .and_then(|i| vfx.clips.get(i))
+                                        .map(|c| c.tex_override.clone())
+                                        .unwrap_or_default();
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                                        ui.label(w::dim(theme, "组件贴图"));
+                                        match tex_kind {
+                                            Some(k) if !VfxState::kind_has_texture(k) => {
+                                                ui.label(w::dim(theme, "实时着色器由 GLSL 现算，没有贴图可换"));
+                                            }
+                                            Some(_) => {
+                                                if tex_cur.is_empty() {
+                                                    ui.label(w::body_small(theme, "原贴图"));
+                                                } else {
+                                                    let name = std::path::Path::new(&tex_cur)
+                                                        .file_name()
+                                                        .and_then(|n| n.to_str())
+                                                        .unwrap_or("自定义贴图");
+                                                    ui.label(w::body_small(theme, format!("自定义：{name}")));
+                                                }
+                                                if w::chip(ui, theme, "换贴图…", false)
+                                                    .on_hover_text("选一张 PNG 替换当前组件的原材质；整张保持宽高比，透明底最合适。可撤销，随工程保存。")
+                                                    .clicked()
+                                                {
+                                                    tex_pick = true;
+                                                }
+                                                if !tex_cur.is_empty()
+                                                    && w::chip(ui, theme, "还原原贴图", false)
+                                                        .on_hover_text("清除自定义贴图，恢复这个组件原本的材质（可撤销）")
+                                                        .clicked()
+                                                {
+                                                    tex_restore = true;
+                                                }
+                                            }
+                                            None => {
+                                                ui.label(w::dim(theme, "已拆成多层：先在时间线选中一个组件，再换它的贴图"));
+                                            }
                                         }
                                     });
                                     ui.horizontal_wrapped(|ui| {
@@ -10269,6 +10475,17 @@ impl EditorApp {
         }
         if content_restore {
             match self.vfx.restore_selected_content() {
+                Ok(m) => pending = Some(m),
+                Err(e) => pending = Some(e),
+            }
+        }
+        if tex_pick {
+            if let Err(e) = self.vfx.open_tex_dialog() {
+                pending = Some(e);
+            }
+        }
+        if tex_restore {
+            match self.vfx.restore_tex_override() {
                 Ok(m) => pending = Some(m),
                 Err(e) => pending = Some(e),
             }
@@ -11629,6 +11846,9 @@ impl EditorApp {
         if let Some(msg) = self.vfx.show_model_dialog(ctx, theme) {
             self.toast(msg);
         }
+        if let Some(msg) = self.vfx.show_tex_dialog(ctx, theme) {
+            self.toast(msg);
+        }
     }
 }
 
@@ -12319,6 +12539,97 @@ impl VfxState {
         }
         if cancel || !open {
             self.model_dialog_open = false;
+        }
+        msg
+    }
+
+    /// 第 78 轮 · 换贴图弹窗（PNG）：替换当前组件原材质，可还原原贴图；成功后随工程落盘。
+    fn show_tex_dialog(&mut self, ctx: &egui::Context, theme: &Theme) -> Option<String> {
+        if !self.tex_dialog_open {
+            return None;
+        }
+        let mut msg: Option<String> = None;
+        let mut open = true;
+        let mut submit = false;
+        let mut cancel = false;
+        let mut clear = false;
+        let current = self.current_tex_override();
+        egui::Window::new("换贴图（PNG）")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .default_width(470.0)
+            .show(ctx, |ui| {
+                ui.set_max_width(470.0);
+                ui.label(RichText::new("用一张 PNG 贴图替换当前组件的原材质")
+                    .size(13.0).strong().color(egui::Color32::from_rgb(26, 26, 30)));
+                ui.add_space(4.0);
+                ui.label(RichText::new("建议透明底 PNG。整张宽度自动适配并保持宽高比；仍可使用内容拆分裁切、混合模式、缩放 / 旋转和导出。颜色滑块与高光不再改写这张图的原色。")
+                    .size(11.5).color(egui::Color32::from_rgb(70, 70, 78)));
+                ui.add_space(8.0);
+                ui.label(RichText::new("PNG 文件路径（.png）").size(11.5).color(egui::Color32::from_rgb(70, 70, 78)));
+                let resp = ui.add(
+                    TextEdit::singleline(&mut self.tex_dialog_input)
+                        .font(FontId::new(12.0, egui::FontFamily::Monospace))
+                        .hint_text(RichText::new("例如 D:/textures/fire_custom.png").size(12.0).color(egui::Color32::from_rgb(110, 110, 118)))
+                        .desired_width(f32::INFINITY),
+                );
+                if resp.changed() {
+                    self.tex_dialog_error = None;
+                }
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    submit = true;
+                }
+                ui.add_space(6.0);
+                if let Some(p) = &current {
+                    let name = std::path::Path::new(p)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(p.as_str());
+                    ui.label(RichText::new(format!("当前自定义贴图：{name} · {p}"))
+                        .size(11.0).color(egui::Color32::from_rgb(110, 110, 118)));
+                }
+                if let Some(err) = &self.tex_dialog_error {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(err.clone()).size(11.5).color(egui::Color32::from_rgb(176, 36, 36)));
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if w::chip(ui, theme, "替换贴图", true).clicked() {
+                        submit = true;
+                    }
+                    if w::chip(ui, theme, "取消", false).clicked() {
+                        cancel = true;
+                    }
+                    if current.is_some() && w::chip(ui, theme, "还原原贴图", false).clicked() {
+                        clear = true;
+                    }
+                });
+            });
+        if clear {
+            match self.restore_tex_override() {
+                Ok(m) => {
+                    msg = Some(m);
+                    self.tex_dialog_open = false;
+                    self.tex_dialog_error = None;
+                }
+                Err(e) => self.tex_dialog_error = Some(e),
+            }
+        }
+        if submit {
+            let input = self.tex_dialog_input.clone();
+            match self.apply_tex_override_to_target(&input) {
+                Ok(m) => {
+                    msg = Some(m);
+                    self.tex_dialog_open = false;
+                    self.tex_dialog_error = None;
+                }
+                Err(e) => self.tex_dialog_error = Some(e),
+            }
+        }
+        if cancel || !open {
+            self.tex_dialog_open = false;
         }
         msg
     }
@@ -16319,5 +16630,71 @@ effects = ["snow.effect"]
         }
         let err = st.crop_selected_content(CropMode::KeepLeft).unwrap_err();
         assert!(err.contains("还原整张"), "{err}");
+    }
+
+    #[test]
+    fn s78_tex_override_targets_undo_persist_and_split_safe() {
+        let dir = std::env::temp_dir().join(format!("trit-tex-override-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("custom_diamond.png");
+        let img = image::RgbaImage::from_pixel(12, 6, image::Rgba([255, 80, 20, 200]));
+        img.save(&png).unwrap();
+        let path = png.display().to_string();
+
+        let mut st = VfxState::new();
+        st.select(0);
+        assert_eq!(st.tex_override_target_index(), Some(0));
+        assert!(st.current_tex_override().is_none());
+        assert!(st.open_tex_dialog().is_ok());
+        assert!(st.tex_dialog_open);
+
+        let msg = st.apply_tex_override_to_target(&path).unwrap();
+        assert!(msg.contains("12×6"), "{msg}");
+        assert_eq!(st.current_tex_override().as_deref(), Some(path.as_str()));
+        assert_eq!(st.render_clips()[0].tex_override, path);
+        // 存盘 → 重开保留
+        let docs = st.clip_docs();
+        assert_eq!(docs[0].tex_override, path);
+        let mut re = VfxState::new();
+        re.clips_from_docs(&docs);
+        assert_eq!(re.clips[0].tex_override, path);
+
+        // 撤销 / 重做（clip 内容比较必须包含 tex_override）
+        st.undo();
+        assert!(st.current_tex_override().is_none());
+        st.redo();
+        assert_eq!(st.current_tex_override().as_deref(), Some(path.as_str()));
+
+        // 整层拆 8 层：不复制同一张图 8 次；未选中时不能换贴图；选中某个组件后可以单独换
+        st.split_all_layers_for_test();
+        st.clear_selection();
+        assert!(st.clips.iter().all(|c| c.tex_override.is_empty()));
+        assert!(st.tex_override_target_index().is_none());
+        let err = st.apply_tex_override_to_target(&path).unwrap_err();
+        assert!(err.contains("选中"), "{err}");
+        st.selected_clip = Some(st.clips.len() - 1);
+        st.apply_tex_override_to_target(&path).unwrap();
+        assert_eq!(
+            st.current_tex_override().as_deref(),
+            Some(path.as_str())
+        );
+        assert!(st.clips[..st.clips.len() - 1].iter().all(|c| c.tex_override.is_empty()));
+        st.restore_tex_override().unwrap();
+        assert!(st.current_tex_override().is_none());
+
+        // 输入校验：不存在 / 非 PNG
+        assert!(st.apply_tex_override_to_target("D:/no/such/file.png").is_err());
+        let txt = dir.join("note.txt");
+        fs::write(&txt, "not png").unwrap();
+        let err = st.apply_tex_override_to_target(&txt.display().to_string()).unwrap_err();
+        assert!(err.contains("PNG"), "{err}");
+
+        // 着色器没有贴图
+        let shader = st.effects.iter().position(|e| e.kind >= 8 && !VfxState::kind_has_texture(e.kind));
+        if let Some(idx) = shader {
+            assert!(!VfxState::kind_has_texture(st.effects[idx].kind));
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }
