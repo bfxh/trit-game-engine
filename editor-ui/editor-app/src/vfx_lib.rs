@@ -787,6 +787,10 @@ mod tests {
         assert!(l.effects.iter().any(|e| e.source == 5));
         assert!(l.effects.iter().any(|e| e.source == 6));
         assert!(l.effects.iter().any(|e| e.source == 7));
+        // 第 80 轮：Godot / Unity / UE 引擎特效转换入库（source 8 / 9 / 10）
+        assert_eq!(l.effects.iter().filter(|e| e.source == 8).count(), 30, "Godot 粒子场景");
+        assert_eq!(l.effects.iter().filter(|e| e.source == 9).count(), 8, "Unity 粒子系统");
+        assert_eq!(l.effects.iter().filter(|e| e.source == 10).count(), 5, "UE Niagara 源");
         assert!(l.effects.iter().any(|e| e.source >= 4 && e.sheet.map(|s| s.flat).unwrap_or(false)));
         assert!(l.effects.iter().filter(|e| e.source == 7).count() >= 20);
         assert!(l.effects.len() >= 1230, "三风格 +90 套后应超过 1230，当前 {}", l.effects.len());
@@ -796,11 +800,13 @@ mod tests {
     fn combo_library_deduplicates_same_shapes_and_keeps_each_once() {
         let l = lib();
         // 第 72 轮：去掉「同形态换色 / 换动势」副本后，外部特效 = 旧库去重 2,156 + combo 348；
-        // 第 73 轮追加实时着色器（GLSL）特效，不占贴图。
+        // 第 73 轮追加实时着色器（GLSL）特效，不占贴图；第 80 轮追加 Godot 30 + Unity 8 + UE 5 = 43 套。
+        let engine_n = l.effects.iter().filter(|e| (8..=10).contains(&e.source)).count();
+        assert_eq!(engine_n, 43);
         assert_eq!(
             l.effects.len(),
-            2504 + crate::shader_fx::defs().len(),
-            "去重外部特效 + 实时着色器总条数"
+            2504 + crate::shader_fx::defs().len() + engine_n,
+            "去重外部特效 + 实时着色器 + 三引擎转换总条数"
         );
         let shaders: Vec<_> = l.effects.iter().filter(|e| e.source == 7).collect();
         assert_eq!(shaders.len(), crate::shader_fx::defs().len());

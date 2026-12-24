@@ -10,6 +10,7 @@ use eframe::egui::{
     TextureHandle, TextureOptions, Vec2, pos2, vec2,
 };
 use eframe::egui::epaint::{Vertex, WHITE_UV};
+use editor_core::project::TexSheetCfg;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VfxParams {
@@ -3770,37 +3771,26 @@ fn draw_builtin(
     }
 }
 
-/// 第 78 轮 · 换贴图：取用户指定 PNG 的 egui 句柄（按路径 + 文件大小 + 修改时间 + 混合模式缓存）。
-/// 读不到 / 解码失败返回 None，调用方安静跳过（界面弹窗会先校验并报错）。
-fn vfx_custom_tex(ctx: &Context, path: &str, blend: u8) -> Option<TextureHandle> {
-    let meta = std::fs::metadata(path).ok()?;
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let blend = blend & 3;
-    let key = format!("{path}|{}|{mtime}|{blend}", meta.len());
-    let id = Id::new("vfx_custom_override_tex_v1");
-    if let Some(h) = ctx.data_mut(|d| {
-        d.get_temp_mut_or_default::<std::collections::HashMap<String, TextureHandle>>(id)
-            .get(&key)
-            .cloned()
-    }) {
-        return Some(h);
-    }
-    let bytes = std::fs::read(path).ok()?;
-    let mut img = image::load_from_memory(&bytes).ok()?.to_rgba8();
-    // 超大 PNG 先等比缩到最长边 2048，避免一张图吃掉几百 MB 显存
+/// 第 79 轮 · 自定义贴图解码结果：静态图片 / 序列帧图集 = 1 帧；GIF 动图 = N 帧 + 每帧延时（秒）。
+#[derive(Clone)]
+struct CustomTexAsset {
+    frames: Vec<TextureHandle>,
+    delays: Vec<f32>,
+    w: u32,
+    h: u32,
+}
+
+/// 把 RGBA 像素按混合模式烘焙，并在超长边时等比缩小。返回 (宽, 高, 预乘后的 RGBA 字节)。
+fn prepare_custom_pixels(img: image::RgbaImage, blend: u8, max_side: u32) -> (u32, u32, Vec<u8>) {
     let (w0, h0) = img.dimensions();
-    let max_side = w0.max(h0);
-    if max_side > 2048 {
-        let s = 2048.0 / max_side as f32;
+    let img = if w0.max(h0) > max_side {
+        let s = max_side as f32 / w0.max(h0) as f32;
         let nw = (w0 as f32 * s).round().max(1.0) as u32;
         let nh = (h0 as f32 * s).round().max(1.0) as u32;
-        img = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
-    }
+        image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
     let (w, h) = img.dimensions();
     let mut px = img.into_raw();
     if blend != 0 {
@@ -3816,16 +3806,110 @@ fn vfx_custom_tex(ctx: &Context, path: &str, blend: u8) -> Option<TextureHandle>
             c[3] = (a2.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         }
     }
-    let img = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
-    let handle = ctx.load_texture("vfx_custom_override", img, TextureOptions::LINEAR);
+    (w, h, px)
+}
+
+/// 第 78/79 轮 · 换贴图：取用户指定贴图的 egui 句柄（按路径 + 文件大小 + 修改时间 + 混合模式缓存）。
+/// 支持 PNG / JPG / WebP / GIF / BMP / TGA：静态图 1 帧；GIF 解码全部帧 + 延时（最多 120 帧，超大按 1024 缩）；
+/// 序列帧图集仍是一张图（由片段 `tex_sheet` 决定怎么切）。读不到 / 解码失败返回 None，调用方安静跳过。
+fn vfx_custom_tex(ctx: &Context, path: &str, blend: u8) -> Option<CustomTexAsset> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let blend = blend & 3;
+    let key = format!("{path}|{}|{mtime}|{blend}", meta.len());
+    let id = Id::new("vfx_custom_override_tex_v2");
+    if let Some(h) = ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<std::collections::HashMap<String, CustomTexAsset>>(id)
+            .get(&key)
+            .cloned()
+    }) {
+        return Some(h);
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let fmt = image::guess_format(&bytes).ok()?;
+    let asset = if fmt == image::ImageFormat::Gif {
+        use image::AnimationDecoder;
+        let dec = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(&bytes)).ok()?;
+        let mut frames = dec.into_frames().collect_frames().ok()?;
+        if frames.is_empty() {
+            return None;
+        }
+        frames.truncate(120);
+        let mut texs = Vec::with_capacity(frames.len());
+        let mut delays = Vec::with_capacity(frames.len());
+        let (mut w, mut h) = (0u32, 0u32);
+        for (i, f) in frames.into_iter().enumerate() {
+            let (num, den) = f.delay().numer_denom_ms();
+            let secs = num as f32 / den.max(1) as f32 / 1000.0;
+            delays.push(if secs.is_finite() && secs > 0.005 { secs.clamp(0.01, 5.0) } else { 0.08 });
+            let buf = f.into_buffer();
+            let (pw, ph, px) = prepare_custom_pixels(buf, blend, 1024);
+            w = pw;
+            h = ph;
+            let img = ColorImage::from_rgba_unmultiplied([pw as usize, ph as usize], &px);
+            texs.push(ctx.load_texture(format!("vfx_custom_override_{i}"), img, TextureOptions::LINEAR));
+        }
+        CustomTexAsset { frames: texs, delays, w, h }
+    } else {
+        let img = image::load_from_memory_with_format(&bytes, fmt).ok()?.to_rgba8();
+        let (w, h, px) = prepare_custom_pixels(img, blend, 2048);
+        let img = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
+        let handle = ctx.load_texture("vfx_custom_override", img, TextureOptions::LINEAR);
+        CustomTexAsset { frames: vec![handle], delays: Vec::new(), w, h }
+    };
+    // 缓存上限 12 条（GIF 动图一条含多帧），超出整体清空重载
     ctx.data_mut(|d| {
-        let m = d.get_temp_mut_or_default::<std::collections::HashMap<String, TextureHandle>>(id);
-        if m.len() >= 24 {
+        let m = d.get_temp_mut_or_default::<std::collections::HashMap<String, CustomTexAsset>>(id);
+        if m.len() >= 12 {
             m.clear();
         }
-        m.insert(key, handle.clone());
+        m.insert(key, asset.clone());
     });
-    Some(handle)
+    Some(asset)
+}
+
+/// GIF 当前应显示第几帧：按每帧延时累加，用时间对总时长取模循环。
+fn gif_frame_index(delays: &[f32], t: f32) -> usize {
+    if delays.len() <= 1 {
+        return 0;
+    }
+    let total: f32 = delays.iter().sum();
+    if !(total.is_finite() && total > 0.0) {
+        return 0;
+    }
+    let mut x = t.max(0.0).rem_euclid(total);
+    for (i, d) in delays.iter().enumerate() {
+        if x < *d {
+            return i;
+        }
+        x -= *d;
+    }
+    delays.len() - 1
+}
+
+/// 第 79 轮 · 序列帧图集：给出某时刻应显示的帧下标与它在整张图里的 UV 矩形（行优先，左上起）。
+/// 配了 fps>0 才按时间推进；否则静态停在第 1 帧。
+fn sheet_frame_uv(cfg: TexSheetCfg, t: f32) -> (usize, [f32; 4]) {
+    let c = cfg.clamped();
+    let cols = c.cols.max(1);
+    let rows = c.rows.max(1);
+    let count = c.frame_count().max(1);
+    let idx = if c.fps > 0.0 && count > 1 {
+        ((t.max(0.0) * c.fps).floor() as u32) % count
+    } else {
+        0
+    };
+    let (col, row) = (idx % cols, (idx / cols).min(rows - 1));
+    let fw = 1.0 / cols as f32;
+    let fh = 1.0 / rows as f32;
+    let u0 = col as f32 * fw;
+    let v0 = row as f32 * fh;
+    (idx as usize, [u0, v0, u0 + fw, v0 + fh])
 }
 
 /// 换贴图后的默认占地尺寸（米）与是否贴地。
@@ -3845,14 +3929,17 @@ fn override_footprint(p: &VfxParams) -> (f32, bool) {
     (2.4, p.kind == 5)
 }
 
-/// 第 78 轮 · 换贴图：用用户 PNG 替代这个片段的原材质（保留亮度和内容裁切 / 混合模式；原色不改动）。
+/// 第 78/79 轮 · 换贴图：用用户图片替代这个片段的原材质（保留亮度和内容裁切 / 混合模式；原色不改动）。
 /// 贴地类（法阵 / 地面序列帧）按地面透视铺放，其余画成面向相机、保持宽高比的立牌。
+/// 支持：静态图（PNG/JPG/WebP/BMP/TGA）、GIF 动图（按帧延时）、序列帧图集（`sheet` 列×行 / 帧率）。
 fn draw_custom_override(
     painter: &Painter,
     pr: &Proj,
     p: &VfxParams,
     path: &str,
     pass: usize,
+    t: f32,
+    sheet: TexSheetCfg,
 ) {
     let (extent, flat) = override_footprint(p);
     if flat {
@@ -3866,15 +3953,32 @@ fn draw_custom_override(
     if gain <= 0.001 {
         return;
     }
-    let Some(tex) = vfx_custom_tex(painter.ctx(), path, p.blend) else {
+    let Some(asset) = vfx_custom_tex(painter.ctx(), path, p.blend) else {
         return;
     };
-    let dim = tex.size_vec2();
-    let aspect = (dim.x / dim.y.max(1.0)).clamp(0.05, 20.0);
+    if asset.frames.is_empty() {
+        return;
+    }
+    let cfg = sheet.clamped();
+    // 选当前帧：GIF 动图 > 序列帧图集 > 静态整张
+    let (tex, fw, fh, frame_uv) = if asset.frames.len() > 1 {
+        let idx = gif_frame_index(&asset.delays, t).min(asset.frames.len() - 1);
+        (&asset.frames[idx], asset.w as f32, asset.h as f32, [0.0, 0.0, 1.0, 1.0])
+    } else if cfg.is_sheet() {
+        let (_, uv) = sheet_frame_uv(cfg, t);
+        (
+            &asset.frames[0],
+            asset.w as f32 / cfg.cols.max(1) as f32,
+            asset.h as f32 / cfg.rows.max(1) as f32,
+            uv,
+        )
+    } else {
+        (&asset.frames[0], asset.w as f32, asset.h as f32, [0.0, 0.0, 1.0, 1.0])
+    };
+    let aspect = (fw / fh.max(1.0)).clamp(0.05, 20.0);
     let crop = clamp_uv_crop(p.uv_crop);
-    let uv = [0.0, 0.0, 1.0, 1.0];
     let col = col_plain([255, 255, 255], gain.clamp(0.0, 1.0));
-    let mut batch = Batch::new(&tex);
+    let mut batch = Batch::new(tex);
     if flat {
         let r = (extent * 0.5).max(0.06);
         let (hx, hz) = if aspect >= 1.0 {
@@ -3891,7 +3995,7 @@ fn draw_custom_override(
             corner(x0, z1),
             corner(x1, z1),
         ];
-        batch.push_quad(pts, apply_uv_crop(uv, crop), col);
+        batch.push_quad(pts, apply_uv_crop(frame_uv, crop), col);
     } else {
         let cy = (extent * 0.42).clamp(0.65, 1.45);
         let (c, f) = pr.pt(0.0, cy, 0.0);
@@ -3902,11 +4006,12 @@ fn draw_custom_override(
             half_h *= max_half / half_w;
             half_w = max_half;
         }
-        batch.push_uv_crop(c, vec2(half_w, half_h), 0.0, uv, crop, col);
+        batch.push_uv_crop(c, vec2(half_w, half_h), 0.0, frame_uv, crop, col);
     }
     batch.flush(painter);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_effect(
     painter: &Painter,
     pr: &Proj,
@@ -3915,6 +4020,7 @@ fn draw_effect(
     tex: &VfxTex,
     pass: usize,
     tex_override: &str,
+    tex_sheet: TexSheetCfg,
 ) {
     // 这一层的材质混合：离开函数（正常返回或提前 return）自动还原
     let _blend = BlendGuard::set(p.blend);
@@ -3922,7 +4028,7 @@ fn draw_effect(
     let epr = pr.with_effect(p);
     let pr = &epr;
     if !tex_override.is_empty() {
-        draw_custom_override(painter, pr, p, tex_override, pass);
+        draw_custom_override(painter, pr, p, tex_override, pass, t, tex_sheet);
         return;
     }
     if p.kind >= 8 {
@@ -5611,9 +5717,9 @@ pub fn vfx_viewport(
         col_a(p.graded(), 0.075 * gain),
     );
     sp.emit(painter);
-    draw_effect(painter, &pr, p, t, &tex, 0, "");
+    draw_effect(painter, &pr, p, t, &tex, 0, "", TexSheetCfg::default());
     draw_stage_actor(painter, &pr, p, stage);
-    draw_effect(painter, &pr, p, t, &tex, 1, "");
+    draw_effect(painter, &pr, p, t, &tex, 1, "", TexSheetCfg::default());
     draw_vignette(painter, rect, false);
     painter.rect_stroke(
         rect,
@@ -5656,8 +5762,8 @@ pub fn vfx_thumb(painter: &Painter, rect: Rect, p: &VfxParams, t: f32) {
         col_a(pp.graded(), 0.10 * gain),
     );
     sp.emit(painter);
-    draw_effect(painter, &pr, &pp, t, &tex, 0, "");
-    draw_effect(painter, &pr, &pp, t, &tex, 1, "");
+    draw_effect(painter, &pr, &pp, t, &tex, 0, "", TexSheetCfg::default());
+    draw_effect(painter, &pr, &pp, t, &tex, 1, "", TexSheetCfg::default());
     draw_vignette(painter, rect, true);
 }
 
@@ -5720,6 +5826,8 @@ pub struct RenderClip {
     pub hidden: bool,
     /// 第 78 轮 · 换贴图：用户指定 PNG 路径（空 = 用原材质）。只作用于这个片段。
     pub tex_override: String,
+    /// 第 79 轮 · 自定义贴图的序列帧图集配置（1×1 / 0 fps = 整张静态；GIF 动图不受它影响）。
+    pub tex_sheet: TexSheetCfg,
 }
 
 /// 淡入淡出曲线：把淡入 / 淡出进度 `u`（0–1）映射到权重（0–1）。
@@ -5855,16 +5963,16 @@ pub fn vfx_viewport_clips(
     };
 
     // 当前时刻生效的片段（只算一次；地面反馈 / 前后景共用）
-    let mut active_now: Vec<(VfxParams, f32, &str)> = Vec::new();
+    let mut active_now: Vec<(VfxParams, f32, &str, TexSheetCfg)> = Vec::new();
     for c in clips {
         let mut p = base.clone();
         if let Some(local) = active(c, &mut p) {
-            active_now.push((p, local, c.tex_override.as_str()));
+            active_now.push((p, local, c.tex_override.as_str(), c.tex_sheet.clamped()));
         }
     }
     // 第 53 轮：地面互动动效（同一特效多层只画一次，放在所有特效层之前、人物之后仍可见）
     let mut seen_floor = std::collections::HashSet::new();
-    for (p, local, _) in &active_now {
+    for (p, local, _, _) in &active_now {
         if p.floor_fx & 3 != 0 {
             let sig = floor_fx_sig(p, *local);
             if seen_floor.insert(sig) {
@@ -5872,12 +5980,12 @@ pub fn vfx_viewport_clips(
             }
         }
     }
-    for (p, local, tex_override) in &active_now {
-        draw_effect(painter, &pr, p, *local, &tex, 0, tex_override);
+    for (p, local, tex_override, tex_sheet) in &active_now {
+        draw_effect(painter, &pr, p, *local, &tex, 0, tex_override, *tex_sheet);
     }
     draw_stage_actor(painter, &pr, base, stage);
-    for (p, local, tex_override) in &active_now {
-        draw_effect(painter, &pr, p, *local, &tex, 1, tex_override);
+    for (p, local, tex_override, tex_sheet) in &active_now {
+        draw_effect(painter, &pr, p, *local, &tex, 1, tex_override, *tex_sheet);
     }
     draw_vignette(painter, rect, false);
     painter.rect_stroke(
@@ -6706,5 +6814,48 @@ mod tests {
         };
         assert!(w_at(0) > w_at(3) * 3.0, "根宽 {:.3} 应明显大于尖宽 {:.3}", w_at(0), w_at(3));
         assert!(left.iter().chain(right.iter()).all(|q| q.iter().all(|v| v.is_finite())));
+    }
+
+    #[test]
+    fn s79_sheet_frame_uv_and_gif_timing() {
+        // 4×4 图集 @ 8 fps：0s → 第 0 帧（左上角），0.13s → 第 1 帧；16 帧 @ 8 fps = 2 秒一圈
+        let cfg = TexSheetCfg { cols: 4, rows: 4, fps: 8.0, frames: 0 };
+        let (i0, uv0) = sheet_frame_uv(cfg, 0.0);
+        assert_eq!(i0, 0);
+        assert_eq!(uv0, [0.0, 0.0, 0.25, 0.25]);
+        let (i1, uv1) = sheet_frame_uv(cfg, 0.13);
+        assert_eq!(i1, 1);
+        assert!((uv1[0] - 0.25).abs() < 1e-6 && (uv1[2] - 0.5).abs() < 1e-6);
+        // 第 5 帧（下标 5）= 第 2 行第 2 列（4 列：5 % 4 = 1，5 / 4 = 1；行优先，左上起）
+        let (i5, uv5) = sheet_frame_uv(cfg, 5.0 / 8.0 + 0.01);
+        assert_eq!(i5, 5);
+        assert!((uv5[0] - 0.25).abs() < 1e-6 && (uv5[1] - 0.25).abs() < 1e-6);
+        // 16 帧 @ 8 fps = 2 秒一圈：0.5s → 第 4 帧；1.0s → 第 8 帧；2.0s 回第 0 帧
+        assert_eq!(sheet_frame_uv(cfg, 0.51).0, 4);
+        assert_eq!(sheet_frame_uv(cfg, 1.0).0, 8);
+        let (i_at_2s, _) = sheet_frame_uv(cfg, 2.0);
+        assert_eq!(i_at_2s, 0);
+        // fps = 0 → 永远第 0 帧（静态）
+        let still = TexSheetCfg { cols: 4, rows: 4, fps: 0.0, frames: 0 };
+        assert_eq!(sheet_frame_uv(still, 3.3).0, 0);
+        // 只用前 6 帧（末行不满）：第 6 帧回卷到第 0 帧
+        let partial = TexSheetCfg { cols: 4, rows: 4, fps: 6.0, frames: 6 };
+        assert_eq!(sheet_frame_uv(partial, 5.0 / 6.0 + 0.01).0, 5);
+        assert_eq!(sheet_frame_uv(partial, 6.0 / 6.0 + 0.01).0, 0);
+        // 1×1 不是图集
+        assert!(!TexSheetCfg { cols: 1, rows: 1, fps: 12.0, frames: 0 }.is_sheet());
+
+        // GIF 帧延时：0.10 / 0.20 / 0.30 秒 → 总 0.6s 循环
+        let delays = [0.10f32, 0.20, 0.30];
+        assert_eq!(gif_frame_index(&delays, 0.0), 0);
+        assert_eq!(gif_frame_index(&delays, 0.09), 0);
+        assert_eq!(gif_frame_index(&delays, 0.10), 1);
+        assert_eq!(gif_frame_index(&delays, 0.29), 1);
+        assert_eq!(gif_frame_index(&delays, 0.30), 2);
+        assert_eq!(gif_frame_index(&delays, 0.59), 2);
+        assert_eq!(gif_frame_index(&delays, 0.60), 0);
+        assert_eq!(gif_frame_index(&delays, 1.55), 2);
+        assert_eq!(gif_frame_index(&[0.1], 0.5), 0);
+        assert_eq!(gif_frame_index(&[], 0.5), 0);
     }
 }

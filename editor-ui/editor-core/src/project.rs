@@ -184,6 +184,51 @@ pub struct VfxKeyDoc {
     pub v: f32,
 }
 
+/// 第 79 轮 · 换贴图的序列帧图集配置：把一张图按 `cols × rows` 网格切成帧。
+/// `fps == 0` = 不按网格播放（显示第一帧 / 静态整张）；`frames == 0` = 用满 cols×rows 格；
+/// `frames > 0` = 只用前 N 格（末行不满的图集）。默认 1×1 / 0 fps（整张静态）。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(default)]
+pub struct TexSheetCfg {
+    pub cols: u32,
+    pub rows: u32,
+    pub fps: f32,
+    pub frames: u32,
+}
+
+impl Default for TexSheetCfg {
+    fn default() -> Self {
+        Self { cols: 1, rows: 1, fps: 0.0, frames: 0 }
+    }
+}
+
+impl TexSheetCfg {
+    /// 夹到合法范围：列 / 行 1–32，帧率 0–60（非法按 0），帧数 0..=cols×rows。
+    pub fn clamped(self) -> Self {
+        let cols = self.cols.clamp(1, 32);
+        let rows = self.rows.clamp(1, 32);
+        let fps = if self.fps.is_finite() { self.fps.clamp(0.0, 60.0) } else { 0.0 };
+        let total = cols.saturating_mul(rows);
+        let frames = self.frames.min(total);
+        Self { cols, rows, fps, frames }
+    }
+    /// 是否按网格切帧（列或行 > 1）。
+    pub fn is_sheet(self) -> bool {
+        let c = self.clamped();
+        c.cols > 1 || c.rows > 1
+    }
+    /// 实际参与播放的帧数（1 = 静态单张）。
+    pub fn frame_count(self) -> u32 {
+        let c = self.clamped();
+        if c.frames > 0 { c.frames } else { c.cols.saturating_mul(c.rows) }.max(1)
+    }
+    /// 是否网格动画（多帧且 fps > 0）。
+    pub fn is_animated(self) -> bool {
+        let c = self.clamped();
+        c.is_sheet() && c.fps > 0.0 && c.frame_count() > 1
+    }
+}
+
 /// 时间线上的一个组件片段（第 29 轮起随工程落盘）。
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -217,6 +262,8 @@ pub struct VfxClipDoc {
     pub keys: Vec<VfxKeyDoc>,
     /// 第 78 轮 · 换贴图：这个片段用用户指定的 PNG 贴图替代原材质（空 = 原贴图）
     pub tex_override: String,
+    /// 第 79 轮 · 自定义贴图的序列帧图集配置（1×1 / 0 fps = 整张静态）
+    pub tex_sheet: TexSheetCfg,
 }
 
 impl Default for VfxClipDoc {
@@ -239,6 +286,7 @@ impl Default for VfxClipDoc {
             group: 0,
             keys: Vec::new(),
             tex_override: String::new(),
+            tex_sheet: TexSheetCfg::default(),
         }
     }
 }

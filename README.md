@@ -5,8 +5,8 @@ TRIT 游戏引擎与编辑器工作区（仓库：[`bfxh/trit-game-engine`](http
 - **编辑器本体**：`editor-ui/`（独立 Cargo 工作区，Rust + egui / eframe），当前主产品。
 - **可玩游戏窗口**：`trit-window/`，保留 Crystal Run 垂直切片、权威多人联机与资产作者工具。
 - **资产烘焙**：`trit-cook-lssmj/`，产出运行时 cooked 资产。
-- **桌面可执行文件**：`C:\Users\lbx13\Desktop\引擎编辑器.exe`（v0.75.0；可用 `更新桌面编辑器.cmd` 一键重建并更新）。
-- **当前版本**：`v0.75.0`（见 [`VERSION`](VERSION) 与 [`CHANGELOG.md`](CHANGELOG.md)）。
+- **桌面可执行文件**：`C:\Users\lbx13\Desktop\引擎编辑器.exe`（v0.77.0；可用 `更新桌面编辑器.cmd` 一键重建并更新）。
+- **当前版本**：`v0.77.0`（见 [`VERSION`](VERSION) 与 [`CHANGELOG.md`](CHANGELOG.md)）。
 
 ## 目录结构
 
@@ -19,9 +19,9 @@ TRIT 游戏引擎与编辑器工作区（仓库：[`bfxh/trit-game-engine`](http
 │  ├─ editor-core/            无 UI 纯数据层：工程文档、动画、骨架、glTF
 │  ├─ ui-kit/                 主题 / 液态玻璃 / 控件 / 动效设计系统
 │  ├─ gallery/                UI 展览馆
-│  ├─ shots/                  当前验收截图（v0.75.0 换贴图 s78、v0.74.2 审计 s77、v0.74.1 回归 s76、v0.74.0 s74）；shots/archive/ 为历史轮次截图
-│  ├─ scripts/                实拍脚本（shot-editor.ps1 等）
-│  └─ README.md               完整开发记录（最新 §77：v0.75.0 换贴图；§76：v0.74.2 审计）
+│  ├─ shots/                  当前验收截图（v0.77.0 Godot/Unity/UE 特效 s80、v0.76.0 贴图扩展 s79、v0.75.0 换贴图 s78）；shots/archive/ 为历史轮次截图
+│  ├─ scripts/                实拍脚本（shot-editor.ps1）与特效库转换脚本（vfx-build/）
+│  └─ README.md               完整开发记录（最新 §80：v0.77.0 三引擎特效接入；§79：v0.76.0 贴图扩展；§78：v0.75.0 换贴图）
 ├─ trit-window/               游戏窗口 / 联机 / 资产工具（旧 Studio 界面已迁出并归档）
 ├─ trit-cook-lssmj/           资产烘焙工具与导入器
 ├─ assets/                    运行期内容：场景、模型、动画、插件、预制体、视频等

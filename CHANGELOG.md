@@ -1,5 +1,25 @@
 # 更新日志
 
+## v0.77.0 — 2026-12-24
+
+### 第 80 轮：Godot / Unity / UE5 特效转换接入（+43 套）
+- **新转换管线** `editor-ui/scripts/vfx-build/build_engine_effects.py`（可重复运行，覆盖前人备份在 `D:\tmp\vfx_pack\pre_engine_backup`）：
+  - **Godot 4**（GODOT-VFX-LIBRARY，MIT）：解析 `.tscn` 的 CPUParticles2D / GPUParticles2D、ParticleProcessMaterial、Curve、Gradient、CanvasItemMaterial，30 套场景逐节点转粒子层 → **30 套**（闪电链保留 6 个可单独拆分的链段，其余单层；贴图 4 张原图 + 2 张程序 soft dot/ring）。
+  - **Unity**（Particle-System-Unity，Apache-2.0）：解析 C# 粒子参数（maxParticles / startLifetime / startSize / startSpeed / 发射形状 / 颜色渐变）+ 材质 `_MainTex` → 8 张粒子贴图和 **8 套**单层特效。
+  - **UE5 Niagara**（DreamFX，MIT 文本 DSL）：解析 `.dfs` 的 System / Properties / Emitter / SpawnBurst / SpawnRate / InitializeParticle / AddVelocityInCone / GravityForce / Drag / ScaleSpriteSize(FloatCurve) / HLSL 颜色 → **5 套**（含 4 张程序火花 / 烟团 / 光点 / 光环贴图）。
+- **分类接入**：来源编号 `source` 8=Godot、9=Unity、10=UE；新增自动分类「Godot」「Unity」「UE」（默认分类与老用户分类文件自动补齐，自动分类名豁免 4 字截断）；来源标签、搜索词（godot / unity / ue / unreal / niagara / u3d）、设置页库统计行同步。
+- **库规模**：贴图 2,014 → **2,032** 张（+18，全部 RGBA PNG 压进 sheets.bin）；外部特效 2,504 → **2,547** 套；加 25 套着色器 + 8 套原生 = **2,580 套**。
+- **验收**：`cargo test -p editor-app --offline` **155 passed / 0 failed / 1 ignored**；`cargo check -p editor-app --tests --offline` 0 warning；单测覆盖三引擎数量（30 / 8 / 5，共 43）、分类计数 / 归属互斥、来源搜索词与老分类文件补齐。
+
+## v0.76.0 — 2026-12-24
+
+### 第 79 轮：换贴图支持度扩展（序列帧图集 / GIF / JPG / WebP / BMP / TGA）
+- **换贴图不再只限单张 PNG**：`editor-app/Cargo.toml` 的 image features 扩为 `png / jpeg / webp / gif / bmp / tga`，`apply_tex_override_to_target` 用 `image::guess_format` 校验，错误文案列出全部支持格式；右键菜单改「换贴图（PNG / JPG / GIF / 序列帧）…」。
+- **序列帧图集**：`VfxClipDoc.tex_sheet: TexSheetCfg { cols, rows, fps, frames }`（列 / 行 1–32、fps 0–60、frames 0..=cols×rows）；右栏「组件贴图」新增「序列帧 [列] × [行] 帧率 [fps]」+ 预设 chip「1×1 整张 / 2×2 / 4×4 / 8×8」（点预设默认 12 fps）；渲染按 fps 行优先切格逐帧播放，0 fps 停第 0 帧；换图 / 还原时复位图集。
+- **GIF 动图**：`GifDecoder` 读各帧延时循环播放，最多 120 帧；静态图最长边 > 2048 自动缩小。多帧贴图缓存 `vfx_custom_override_tex_v2`（path|size|mtime|blend，12 条上限）。
+- **落盘 / 撤销**：`tex_sheet` 随 `project.toml` 保存，改列 / 行 / 帧率 / 帧数支持 Ctrl+Z / Ctrl+Shift+Z。
+- **真机验证**：4×4 序列帧图集 12 fps 逐帧播放 + 重启回读（`shots/s79-sheet-*.png`）、GIF 多帧动画（`shots/s79-gif-*.png`）、JPG 静态（`shots/s79-jpg-full.png`）；单测 `s79_tex_formats_sheet_persist_undo_and_reset`、`s79_sheet_frame_uv_and_gif_timing`。
+
 ## v0.75.0 — 2026-12-24
 
 ### 顶栏正中显示版本号 `00.075.0`

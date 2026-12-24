@@ -53,3 +53,18 @@
 - 历史轮次：`archive/`（318 张，按原始文件名保留；对应记录见 `../README.md` 各轮章节）。
 
 新截图统一先放入本目录；旧轮次截图请归档到 `archive/`，避免根目录继续堆积。调试截图（`_dbg*.png`）不入库。
+## v0.77.0（§80 三引擎特效接入）与 v0.76.0（§79 贴图扩展）
+
+- `s80-01-cats.png`：左栏滚轮下滑出现「外部引擎」Godot / Unity / UE
+- `s80-02-godot-list.png`：Godot 分类 30 套
+- `s80-03-godot-combo-ring.png`：Godot「连击光环」贴地光环
+- `s80-04-unity-list.png`：Unity 分类 8 套
+- `s80-05-unity-effect.png`：Unity「星屑飘散」
+- `s80-06-ue-list.png`：UE 分类 5 套
+- `s80-07-ue-spark.png`：UE「卡通命中火花」0.09s 火花
+- `s79-01-topbar-version.png`：顶栏正中 `00.075.0` 版本号
+- `s79-02-sheet-4x4.png`：4×4 图集 @12fps 单格
+- `s79-03-sheet-frame1.png`：重启后下一帧
+- `s79-04-gif.png`：GIF 贴图
+- `s79-05-gif-frame.png`：GIF 下一帧
+- `s79-06-jpg.png`：JPG 静态贴图

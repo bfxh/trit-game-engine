@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use ui_kit::theme::{Colors, Theme};
 use ui_kit::widgets as w;
 
+pub use editor_core::project::TexSheetCfg;
+
 pub const STAGE_NAMES: [&str; 6] = ["灰模人偶", "球体", "平面", "空舞台", "自定义", "半透明"];
 pub const SHAPE_NAMES: [&str; 4] = ["球体", "锥体", "盒体", "圆环"];
 /// 原生 8 套特效的 key（`kind` 0..8）；外部特效的 key 从打包特效库里取。
@@ -51,6 +53,12 @@ pub enum AutoCat {
     Stylized,
     /// 实时着色器特效（source = 7，GLSL 程序）。
     Shader,
+    /// Godot 4 粒子场景转换（source = 8）。
+    Godot,
+    /// Unity 粒子系统转换（source = 9）。
+    Unity,
+    /// UE5 Niagara 文本源转换（source = 10）。
+    Unreal,
 }
 
 /// 分类名 → 是否自动归类。
@@ -58,23 +66,17 @@ pub fn auto_cat(name: &str) -> AutoCat {
     if let Some(t) = paint::TRACK_NAMES.iter().position(|n| *n == name) {
         return AutoCat::Track(t as u8);
     }
-    if name == "引擎" {
-        return AutoCat::Engine;
-    }
-    if name == "像素" {
-        return AutoCat::Pixel;
-    }
-    if name == "写实" {
-        return AutoCat::Realistic;
-    }
-    if name == "二次元" {
-        return AutoCat::Anime;
-    }
-    if name == "风格化" {
-        return AutoCat::Stylized;
-    }
-    if name == "着色器" {
-        return AutoCat::Shader;
+    match name {
+        "引擎" => return AutoCat::Engine,
+        "像素" => return AutoCat::Pixel,
+        "写实" => return AutoCat::Realistic,
+        "二次元" => return AutoCat::Anime,
+        "风格化" => return AutoCat::Stylized,
+        "着色器" => return AutoCat::Shader,
+        "Godot" => return AutoCat::Godot,
+        "Unity" => return AutoCat::Unity,
+        "UE" => return AutoCat::Unreal,
+        _ => {}
     }
     AutoCat::None
 }
@@ -88,6 +90,9 @@ fn auto_cat_source(c: AutoCat) -> Option<u8> {
         AutoCat::Anime => Some(5),
         AutoCat::Stylized => Some(6),
         AutoCat::Shader => Some(7),
+        AutoCat::Godot => Some(8),
+        AutoCat::Unity => Some(9),
+        AutoCat::Unreal => Some(10),
         _ => None,
     }
 }
@@ -170,8 +175,12 @@ pub fn comp_id(kind: usize, layer: usize) -> String {
 
 /// 分类名清洗：去空白 / 控制字符、截到 [`CAT_NAME_MAX`] 个字。
 fn clean_cat_name(raw: &str) -> String {
-    let s: String = raw
-        .trim()
+    let t = raw.trim();
+    // 自动分类名（Godot / Unity 超过 4 个字）原样保留，不截断。
+    if auto_cat(t) != AutoCat::None {
+        return t.to_string();
+    }
+    let s: String = t
         .chars()
         .filter(|c| !c.is_control())
         .take(CAT_NAME_MAX)
@@ -254,7 +263,9 @@ pub fn default_categories() -> Vec<VfxCategory> {
             effects: kinds.iter().map(|k| KIND_KEYS[*k].to_string()).collect(),
         });
     }
-    for name in ["引擎", "像素", "写实", "二次元", "风格化", "着色器"] {
+    for name in [
+        "引擎", "像素", "写实", "二次元", "风格化", "着色器", "Godot", "Unity", "UE",
+    ] {
         out.push(VfxCategory {
             name: name.to_string(),
             comps: Vec::new(),
@@ -281,16 +292,30 @@ pub fn load_categories_from(path: &Path) -> Vec<VfxCategory> {
     if cats.is_empty() {
         default_categories()
     } else {
-        // 第 73 轮：老用户的分类文件里还没有「着色器」自动分类 → 补在末尾，不覆盖自定义分类。
-        if !cats.iter().any(|c| auto_cat(&c.name) == AutoCat::Shader) {
-            if cats.len() >= MAX_CATEGORIES {
-                cats.pop();
+        // 老用户的分类文件里还没有「着色器 / Godot / Unity / UE」自动分类 → 逐个补在末尾，不覆盖自定义分类。
+        for (want, name) in [
+            (AutoCat::Shader, "着色器"),
+            (AutoCat::Godot, "Godot"),
+            (AutoCat::Unity, "Unity"),
+            (AutoCat::Unreal, "UE"),
+        ] {
+            if !cats.iter().any(|c| auto_cat(&c.name) == want) {
+                if cats.len() >= MAX_CATEGORIES {
+                    // 优先挪掉末尾的空手动分类，实在没有空分类再放弃追加
+                    if let Some(pos) = cats.iter().rposition(|c| {
+                        auto_cat(&c.name) == AutoCat::None && c.comps.is_empty() && c.effects.is_empty()
+                    }) {
+                        cats.remove(pos);
+                    } else {
+                        continue;
+                    }
+                }
+                cats.push(VfxCategory {
+                    name: name.to_string(),
+                    comps: Vec::new(),
+                    effects: Vec::new(),
+                });
             }
-            cats.push(VfxCategory {
-                name: "着色器".to_string(),
-                comps: Vec::new(),
-                effects: Vec::new(),
-            });
         }
         cats
     }
@@ -389,6 +414,8 @@ pub struct VfxClip {
     pub keys: Vec<paint::Keyframe>,
     /// 第 78 轮 · 换贴图：用户指定的 PNG 路径（空 = 用原材质）。只替换这一个片段。
     pub tex_override: String,
+    /// 第 79 轮 · 自定义贴图的序列帧图集配置（1×1 / 0 fps = 整张静态）。
+    pub tex_sheet: TexSheetCfg,
 }
 
 /// 第 40 轮：参数关键帧属性（0 强度 · 1 大小 · 2 色相 · 3 亮度）。
@@ -713,6 +740,7 @@ fn clips_equal(a: &[VfxClip], b: &[VfxClip]) -> bool {
                 && x.group == y.group
                 && keys_equal(&x.keys, &y.keys)
                 && x.tex_override == y.tex_override
+                && x.tex_sheet == y.tex_sheet
                 && x.params == y.params
         })
 }
@@ -1710,7 +1738,13 @@ impl VfxState {
                 .filter(|e| e.source == 2 || e.source == 3)
                 .map(|e| paint::layers_of(e.kind).len())
                 .sum(),
-            AutoCat::Realistic | AutoCat::Anime | AutoCat::Stylized | AutoCat::Shader => {
+            AutoCat::Realistic
+            | AutoCat::Anime
+            | AutoCat::Stylized
+            | AutoCat::Shader
+            | AutoCat::Godot
+            | AutoCat::Unity
+            | AutoCat::Unreal => {
                 let src = auto_cat_source(auto_cat(&c.name)).unwrap_or(0);
                 self.effects
                     .iter()
@@ -1748,7 +1782,13 @@ impl VfxState {
                 .iter()
                 .filter(|e| e.source == 2 || e.source == 3)
                 .count(),
-            AutoCat::Realistic | AutoCat::Anime | AutoCat::Stylized | AutoCat::Shader => {
+            AutoCat::Realistic
+            | AutoCat::Anime
+            | AutoCat::Stylized
+            | AutoCat::Shader
+            | AutoCat::Godot
+            | AutoCat::Unity
+            | AutoCat::Unreal => {
                 let src = auto_cat_source(auto_cat(&c.name)).unwrap_or(0);
                 self.effects.iter().filter(|e| e.source == src).count()
             }
@@ -1773,7 +1813,13 @@ impl VfxState {
                 .effects
                 .get(kind)
                 .map_or(false, |e| e.source == 2 || e.source == 3),
-            AutoCat::Realistic | AutoCat::Anime | AutoCat::Stylized | AutoCat::Shader => {
+            AutoCat::Realistic
+            | AutoCat::Anime
+            | AutoCat::Stylized
+            | AutoCat::Shader
+            | AutoCat::Godot
+            | AutoCat::Unity
+            | AutoCat::Unreal => {
                 let src = auto_cat_source(auto_cat(&c.name)).unwrap_or(0);
                 self.effects.get(kind).map_or(false, |e| e.source == src)
             }
@@ -1802,6 +1848,9 @@ impl VfxState {
             AutoCat::Anime => e.source == 5,
             AutoCat::Stylized => e.source == 6,
             AutoCat::Shader => e.source == 7,
+            AutoCat::Godot => e.source == 8,
+            AutoCat::Unity => e.source == 9,
+            AutoCat::Unreal => e.source == 10,
             AutoCat::None => {
                 if c.effects.is_empty() {
                     return false;
@@ -2167,7 +2216,48 @@ impl VfxState {
         Ok(())
     }
 
-    /// 第 78 轮 · 换贴图：用 PNG 替换当前片段的原材质（可撤销；保存后随工程保留）。
+    /// 第 79 轮：自定义贴图是否动图 GIF（按扩展名判断；实际格式在换贴图时已按文件头校验）。
+    pub fn tex_path_is_gif(path: &str) -> bool {
+        std::path::Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map_or(false, |e| e.eq_ignore_ascii_case("gif"))
+    }
+
+    /// 第 79 轮 · 设置当前片段的序列帧图集（列 × 行、帧率、用前 N 帧）；可撤销、随工程保存。
+    pub fn set_tex_sheet_target(&mut self, cols: u32, rows: u32, fps: f32, frames: u32) -> Result<String, String> {
+        let Some(i) = self.tex_override_target_index() else {
+            return Err("先在时间线选中要设置的组件（整套已拆层时不能一次全设）".into());
+        };
+        if !Self::kind_has_texture(self.clips[i].kind) {
+            return Err("这套是实时着色器（GLSL）现算的，没有贴图可换".into());
+        }
+        if self.clips[i].tex_override.trim().is_empty() {
+            return Err("先换一张自定义贴图，再设置序列帧".into());
+        }
+        let cfg = TexSheetCfg { cols, rows, fps, frames }.clamped();
+        if self.clips[i].tex_sheet.clamped() == cfg {
+            return Ok(String::new());
+        }
+        let before = self.undo_snapshot("序列帧设置");
+        if let Some(c) = self.clips.get_mut(i) {
+            c.tex_sheet = cfg;
+        }
+        self.commit_undo(Some(before));
+        Ok(if cfg.is_animated() {
+            format!(
+                "序列帧：{}×{} @ {:.0} fps（{} 帧）· 按时间线循环播放",
+                cfg.cols, cfg.rows, cfg.fps, cfg.frame_count()
+            )
+        } else if cfg.is_sheet() {
+            format!("序列帧：{}×{}（帧率 0 = 静态显示第 1 帧）", cfg.cols, cfg.rows)
+        } else {
+            "整张显示（1×1，未切帧）".to_string()
+        })
+    }
+
+    /// 第 78 轮 · 换贴图：用 PNG / JPG / WebP / GIF / BMP / TGA 替换当前片段的原材质（可撤销；保存后随工程保留）。
+    /// 第 79 轮：支持更多格式 + 动图 GIF + 序列帧图集（tex_sheet 记录列 × 行 / 帧率）。
     pub fn apply_tex_override_to_target(&mut self, raw_path: &str) -> Result<String, String> {
         let Some(i) = self.tex_override_target_index() else {
             return Err("先在时间线选中要换贴图的组件（整套已拆层时不能一次全换）".into());
@@ -2178,42 +2268,61 @@ impl VfxState {
         }
         let cleaned = raw_path.trim().trim_matches('"').trim();
         if cleaned.is_empty() {
-            return Err("请先填写 PNG 贴图路径".into());
+            return Err("请先填写贴图路径".into());
         }
         let path = std::path::PathBuf::from(cleaned);
         if !path.is_file() {
             return Err(format!("找不到图片：{}", path.display()));
         }
-        let is_png = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map_or(false, |e| e.eq_ignore_ascii_case("png"));
-        if !is_png {
-            return Err("只支持 PNG 贴图（.png）；透明底 PNG 最合适".into());
-        }
-        let img = image::open(&path).map_err(|e| format!("PNG 打不开：{e}"))?;
+        let bytes = std::fs::read(&path).map_err(|e| format!("图片读不出来：{e}"))?;
+        let fmt = image::guess_format(&bytes)
+            .map_err(|_| "不是可识别的图片文件（支持 PNG / JPG / WebP / GIF / BMP / TGA）".to_string())?;
+        let fmt_name = match fmt {
+            image::ImageFormat::Png => "PNG",
+            image::ImageFormat::Jpeg => "JPG",
+            image::ImageFormat::WebP => "WebP",
+            image::ImageFormat::Gif => "GIF",
+            image::ImageFormat::Bmp => "BMP",
+            image::ImageFormat::Tga => "TGA",
+            _ => {
+                return Err(format!(
+                    "不支持的图片格式（{:?}）：只支持 PNG / JPG / WebP / GIF / BMP / TGA",
+                    fmt
+                ))
+            }
+        };
+        let img = image::load_from_memory_with_format(&bytes, fmt)
+            .map_err(|e| format!("{fmt_name} 打不开：{e}"))?;
         let (w, h) = (img.width(), img.height());
         if w == 0 || h == 0 {
-            return Err("PNG 尺寸为 0，无法使用".into());
+            return Err(format!("{fmt_name} 尺寸为 0，无法使用"));
         }
         if w.max(h) > 16384 {
-            return Err(format!("PNG 太大（{w}×{h}），最长边请 ≤ 16384"));
+            return Err(format!("{fmt_name} 太大（{w}×{h}），最长边请 ≤ 16384"));
         }
         let path_str = path.display().to_string();
         if self.clips.get(i).map(|c| c.tex_override.as_str()) == Some(path_str.as_str()) {
             return Ok("已在使用这张贴图，无需重复替换".into());
         }
+        let is_gif = fmt == image::ImageFormat::Gif;
         let before = self.undo_snapshot("换贴图");
         if let Some(c) = self.clips.get_mut(i) {
             c.tex_override = path_str;
+            // 换了一张新图：旧的序列帧切法不再适用，复位为整张静态
+            c.tex_sheet = TexSheetCfg::default();
         }
         self.commit_undo(Some(before));
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("贴图.png");
+            .unwrap_or("贴图");
+        let extra = if is_gif {
+            " · GIF 动图按帧延时自动循环播放".to_string()
+        } else {
+            String::new()
+        };
         Ok(format!(
-            "已换贴图：{name}（{w}×{h}）· 覆盖当前组件原材质 · 可点「还原原贴图」"
+            "已换贴图：{name}（{w}×{h}，{fmt_name}{extra}）· 覆盖当前组件原材质 · 可点「还原原贴图」"
         ))
     }
 
@@ -2228,6 +2337,7 @@ impl VfxState {
         let before = self.undo_snapshot("还原原贴图");
         if let Some(c) = self.clips.get_mut(i) {
             c.tex_override.clear();
+            c.tex_sheet = TexSheetCfg::default();
         }
         self.commit_undo(Some(before));
         Ok("已还原原贴图".into())
@@ -2328,7 +2438,7 @@ impl VfxState {
             CtxItem::new("还原整张材质", Exec::VfxContentRestore)
                 .checked(!cropped),
         );
-        // 第 78 轮 · 换贴图：单个组件 / 整套片段换成自定义 PNG（着色器没有贴图，不显示）
+        // 第 78/79 轮 · 换贴图：整套或单个组件换成自定义图片（着色器没有贴图，不显示）
         let tex_available = self
             .tex_override_target_index()
             .and_then(|i| self.clips.get(i))
@@ -2337,9 +2447,9 @@ impl VfxState {
             let custom = self.current_tex_override().is_some();
             items.push(CtxItem::new(
                 if custom {
-                    "换贴图（PNG）… · 当前为自定义贴图"
+                    "换贴图（PNG / JPG / GIF / 序列帧）… · 当前为自定义"
                 } else {
-                    "换贴图（PNG）…"
+                    "换贴图（PNG / JPG / GIF / 序列帧）…"
                 },
                 Exec::VfxTexPick,
             ));
@@ -3711,6 +3821,7 @@ impl VfxState {
                     .map(|k| editor_core::project::VfxKeyDoc { prop: k.prop, t: k.t, v: k.v })
                     .collect(),
                 tex_override: c.tex_override.clone(),
+                tex_sheet: c.tex_sheet.clamped(),
             })
             .collect()
     }
@@ -3815,6 +3926,7 @@ impl VfxState {
                 group,
                 keys,
                 tex_override: d.tex_override.trim().to_string(),
+                tex_sheet: d.tex_sheet.clamped(),
             });
         }
         self.clips = out;
@@ -3872,6 +3984,7 @@ impl VfxState {
             group: 0,
             keys: Vec::new(),
             tex_override: String::new(),
+            tex_sheet: TexSheetCfg::default(),
         });
     }
 
@@ -4068,6 +4181,7 @@ impl VfxState {
             group: 0,
             keys: Vec::new(),
             tex_override: String::new(),
+            tex_sheet: TexSheetCfg::default(),
         });
         self.selected_clip = Some(self.clips.len() - 1);
         self.selected_clips = vec![self.clips.len() - 1];
@@ -4909,6 +5023,7 @@ impl VfxState {
                     keys: c.keys.clone(),
                     hidden,
                     tex_override: c.tex_override.clone(),
+                    tex_sheet: c.tex_sheet.clamped(),
                 }
             })
             .collect()
@@ -5488,6 +5603,9 @@ fn effect_card(
         5 => "二次元",
         6 => "风格化",
         7 => "着色器",
+        8 => "Godot",
+        9 => "Unity",
+        10 => "UE",
         _ => "其它",
     };
     let sub_line = match &combo_preset {
@@ -5697,6 +5815,9 @@ fn source_search_words(source: u8) -> &'static str {
         5 => "二次元 anime",
         6 => "风格化 stylized",
         7 => "着色器 shader glsl 实时 程序",
+        8 => "godot 戈多 引擎 粒子",
+        9 => "unity 优尼提 u3d 粒子",
+        10 => "ue unreal 虚幻 尼亚加拉 niagara 粒子",
         _ => "其它",
     }
 }
@@ -6667,7 +6788,7 @@ impl EditorApp {
                                 .map(|e| e.layers.len())
                                 .sum();
                             format!(
-                                "特效库：{} 套（原生 {} · 引擎 {} · 序列帧 {} · 像素 {} · 写实 {} · 二次元 {} · 风格化 {} · 着色器 {}）｜ 贴图 {} 张 ｜ 外部组件 {} 个",
+                                "特效库：{} 套（原生 {} · 引擎 {} · 序列帧 {} · 像素 {} · 写实 {} · 二次元 {} · 风格化 {} · 着色器 {} · Godot {} · Unity {} · UE {}）｜ 贴图 {} 张 ｜ 外部组件 {} 个",
                                 self.vfx.effects.len(),
                                 n(0),
                                 n(1),
@@ -6677,6 +6798,9 @@ impl EditorApp {
                                 n(5),
                                 n(6),
                                 n(7),
+                                n(8),
+                                n(9),
+                                n(10),
                                 tex_n,
                                 layer_n
                             )
@@ -8412,8 +8536,17 @@ impl EditorApp {
                 let body_h = (ui.available_height() - 4.0).max(120.0);
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);
-                    // 最左侧：竖排分类栏（全部 + 自定义分类 + ＋ 新建）
-                    ui.vertical(|ui| {
+                    // 最左侧：竖排分类栏（全部 + 自定义分类 + ＋ 新建）；分类多了可滚轮滚动，不被底部裁掉
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(66.0, body_h),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("vfx_cat_nav")
+                        .max_height(body_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                        ui.vertical(|ui| {
                         ui.set_width(60.0);
                         ui.set_min_height(body_h);
                         ui.spacing_mut().item_spacing = egui::vec2(2.0, 5.0);
@@ -8458,6 +8591,16 @@ impl EditorApp {
                                 )
                                 .on_hover_text("25 套独立 GLSL 实时特效：不读贴图、每帧现算，放大不模糊");
                             }
+                            // 第 80 轮：Godot / Unity / UE 转换特效单独起一个小标题
+                            if tab == 1 && auto_cat(&cname) == AutoCat::Godot {
+                                ui.add_space(2.0);
+                                ui.label(
+                                    RichText::new("外部引擎")
+                                        .size(9.5)
+                                        .color(theme.colors.text_3),
+                                )
+                                .on_hover_text("从 Godot / Unity / UE5 Niagara 转换接入的特效");
+                            }
                             let resp = w::chip(ui, theme, &cname, self.vfx.cat_filter == ci + 1);
                             if resp.clicked() {
                                 nav_action = Some(ci + 1);
@@ -8486,6 +8629,9 @@ impl EditorApp {
                             "分类栏：点「＋」新建；右键分类可重命名 / 删除；右键卡片可归入分类",
                         );
                     });
+                        });
+                        },
+                    );
                     ui.separator();
                     ui.vertical(|ui| {
                         ui.set_width((ui.available_width() - 4.0).max(80.0));
@@ -8914,6 +9060,8 @@ impl EditorApp {
         let mut content_restore = false;
         let mut tex_pick = false;
         let mut tex_restore = false;
+        // 第 79 轮：序列帧图集（列、行、帧率）改动，处理时统一记一步撤销
+        let mut tex_sheet_edit: Option<(u32, u32, f32)> = None;
         let mut arr_layout: Option<ArrayLayout> = None;
         let mut clip_del = false;
         let mut clip_deselect = false;
@@ -9551,7 +9699,7 @@ impl EditorApp {
                                                     ui.label(w::body_small(theme, format!("自定义：{name}")));
                                                 }
                                                 if w::chip(ui, theme, "换贴图…", false)
-                                                    .on_hover_text("选一张 PNG 替换当前组件的原材质；整张保持宽高比，透明底最合适。可撤销，随工程保存。")
+                                                    .on_hover_text("选一张图片替换当前组件的原材质（PNG / JPG / WebP / GIF / BMP / TGA）；GIF 自动循环播放，序列帧图集可在下方填列 × 行 / 帧率。整张保持宽高比，可撤销，随工程保存。")
                                                     .clicked()
                                                 {
                                                     tex_pick = true;
@@ -9569,6 +9717,58 @@ impl EditorApp {
                                             }
                                         }
                                     });
+                                    // 第 79 轮 · 序列帧图集 / GIF 动图设置（只对已换自定义贴图的组件显示）
+                                    if !tex_cur.is_empty() && tex_kind.map_or(false, VfxState::kind_has_texture) {
+                                        if VfxState::tex_path_is_gif(&tex_cur) {
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                                                ui.label(w::dim(theme, "动画贴图"));
+                                                ui.label(w::body_small(theme, "GIF 动图：按每帧延时自动循环播放，无需设置"));
+                                            });
+                                        } else {
+                                            let cur_sheet = tex_target
+                                                .and_then(|i| vfx.clips.get(i))
+                                                .map(|c| c.tex_sheet.clamped())
+                                                .unwrap_or_default();
+                                            let mut cols = cur_sheet.cols as f32;
+                                            let mut rows = cur_sheet.rows as f32;
+                                            let mut fps = cur_sheet.fps;
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                                                ui.label(w::dim(theme, "序列帧"));
+                                                let r1 = w::drag_value(ui, &mut cols, 0.05, 38.0).on_hover_text("横向切几列（1–32）");
+                                                ui.label(w::dim(theme, "列 ×"));
+                                                let r2 = w::drag_value(ui, &mut rows, 0.05, 38.0).on_hover_text("纵向切几行（1–32）");
+                                                ui.label(w::dim(theme, "行"));
+                                                ui.label(w::dim(theme, "帧率"));
+                                                let r3 = w::drag_value(ui, &mut fps, 0.1, 42.0).on_hover_text("每秒播放多少帧；0 = 静态只显示第 1 帧");
+                                                ui.label(w::dim(theme, "fps"));
+                                                if r1.changed() || r2.changed() || r3.changed() {
+                                                    tex_sheet_edit = Some((
+                                                        cols.round().clamp(1.0, 32.0) as u32,
+                                                        rows.round().clamp(1.0, 32.0) as u32,
+                                                        fps.clamp(0.0, 60.0),
+                                                    ));
+                                                }
+                                            });
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                                                for (lbl, c, r) in [("1×1 整张", 1u32, 1u32), ("2×2", 2, 2), ("4×4", 4, 4), ("8×8", 8, 8)] {
+                                                    if w::chip(ui, theme, lbl, cur_sheet.cols == c && cur_sheet.rows == r).clicked() {
+                                                        tex_sheet_edit = Some((c, r, if cur_sheet.fps > 0.0 { cur_sheet.fps } else { 12.0 }));
+                                                    }
+                                                }
+                                                let hint = if cur_sheet.is_animated() {
+                                                    format!("{}×{} @ {:.0} fps · {} 帧循环", cur_sheet.cols, cur_sheet.rows, cur_sheet.fps, cur_sheet.frame_count())
+                                                } else if cur_sheet.is_sheet() {
+                                                    format!("{}×{} · 静态第 1 帧（帧率调到 >0 才动）", cur_sheet.cols, cur_sheet.rows)
+                                                } else {
+                                                    "整张静态（切成多格会自动按 12 fps 播）".to_string()
+                                                };
+                                                ui.label(w::dim(theme, hint));
+                                            });
+                                        }
+                                    }
                                     ui.horizontal_wrapped(|ui| {
                                         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
                                         if w::chip(ui, theme, "回到中心", false)
@@ -10487,6 +10687,13 @@ impl EditorApp {
         if tex_restore {
             match self.vfx.restore_tex_override() {
                 Ok(m) => pending = Some(m),
+                Err(e) => pending = Some(e),
+            }
+        }
+        if let Some((cols, rows, fps)) = tex_sheet_edit {
+            match self.vfx.set_tex_sheet_target(cols, rows, fps, 0) {
+                Ok(m) if !m.is_empty() => pending = Some(m),
+                Ok(_) => {}
                 Err(e) => pending = Some(e),
             }
         }
@@ -12543,7 +12750,8 @@ impl VfxState {
         msg
     }
 
-    /// 第 78 轮 · 换贴图弹窗（PNG）：替换当前组件原材质，可还原原贴图；成功后随工程落盘。
+    /// 第 78 轮 · 换贴图弹窗：替换当前组件原材质，可还原原贴图；成功后随工程落盘。
+    /// 第 79 轮：支持 PNG / JPG / WebP / GIF / BMP / TGA，GIF 自动播放，序列帧在右栏设置列 × 行 / 帧率。
     fn show_tex_dialog(&mut self, ctx: &egui::Context, theme: &Theme) -> Option<String> {
         if !self.tex_dialog_open {
             return None;
@@ -12554,25 +12762,25 @@ impl VfxState {
         let mut cancel = false;
         let mut clear = false;
         let current = self.current_tex_override();
-        egui::Window::new("换贴图（PNG）")
+        egui::Window::new("换贴图（PNG / JPG / WebP / GIF / 序列帧）")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .default_width(470.0)
+            .default_width(490.0)
             .show(ctx, |ui| {
-                ui.set_max_width(470.0);
-                ui.label(RichText::new("用一张 PNG 贴图替换当前组件的原材质")
+                ui.set_max_width(490.0);
+                ui.label(RichText::new("用一张图片贴图替换当前组件的原材质")
                     .size(13.0).strong().color(egui::Color32::from_rgb(26, 26, 30)));
                 ui.add_space(4.0);
-                ui.label(RichText::new("建议透明底 PNG。整张宽度自动适配并保持宽高比；仍可使用内容拆分裁切、混合模式、缩放 / 旋转和导出。颜色滑块与高光不再改写这张图的原色。")
+                ui.label(RichText::new("支持 PNG / JPG / WebP / GIF / BMP / TGA。透明底 PNG 最合适；GIF 动图按帧延时自动循环播放；序列帧图集换完后在右栏填「列 × 行 / 帧率」即可逐帧播放。整张自动适配并保持宽高比；仍可使用内容拆分裁切、混合模式、缩放 / 旋转和导出。颜色滑块与高光不改写原色。")
                     .size(11.5).color(egui::Color32::from_rgb(70, 70, 78)));
                 ui.add_space(8.0);
-                ui.label(RichText::new("PNG 文件路径（.png）").size(11.5).color(egui::Color32::from_rgb(70, 70, 78)));
+                ui.label(RichText::new("图片文件路径（.png / .jpg / .webp / .gif / .bmp / .tga）").size(11.5).color(egui::Color32::from_rgb(70, 70, 78)));
                 let resp = ui.add(
                     TextEdit::singleline(&mut self.tex_dialog_input)
                         .font(FontId::new(12.0, egui::FontFamily::Monospace))
-                        .hint_text(RichText::new("例如 D:/textures/fire_custom.png").size(12.0).color(egui::Color32::from_rgb(110, 110, 118)))
+                        .hint_text(RichText::new("例如 D:/textures/fire_custom.png 或 D:/textures/explosion.gif").size(12.0).color(egui::Color32::from_rgb(110, 110, 118)))
                         .desired_width(f32::INFINITY),
                 );
                 if resp.changed() {
@@ -12974,7 +13182,7 @@ mod tests {
             names,
             [
                 "光效", "粒子", "法阵", "火焰", "雷电", "爆炸", "烟雾", "雨雪", "魔法阵", "引擎",
-                "像素", "写实", "二次元", "风格化", "着色器"
+                "像素", "写实", "二次元", "风格化", "着色器", "Godot", "Unity", "UE"
             ]
         );
         assert!(names.iter().all(|n| !n.contains("烟尘")), "默认分类里不该再有烟尘");
@@ -13019,7 +13227,14 @@ mod tests {
         assert_eq!(auto_cat(&cats[12].name), AutoCat::Anime);
         assert_eq!(auto_cat(&cats[13].name), AutoCat::Stylized);
         assert_eq!(auto_cat(&cats[14].name), AutoCat::Shader);
-        assert!(cats[9..15].iter().all(|c| c.effects.is_empty()));
+        assert_eq!(auto_cat(&cats[15].name), AutoCat::Godot);
+        assert_eq!(auto_cat(&cats[16].name), AutoCat::Unity);
+        assert_eq!(auto_cat(&cats[17].name), AutoCat::Unreal);
+        assert!(cats[9..18].iter().all(|c| c.effects.is_empty()));
+        // Godot / Unity 超过 4 个字也要原样保留（自动分类名豁免截断）
+        assert_eq!(clean_cat_name("Godot"), "Godot");
+        assert_eq!(clean_cat_name("Unity"), "Unity");
+        assert_eq!(clean_cat_name("UE"), "UE");
 
         let mut st = VfxState::new();
         assert_eq!(st.effects.len(), 8 + crate::vfx_lib::lib().effects.len());
@@ -13028,8 +13243,8 @@ mod tests {
         st.categories = cats;
         st.cat_filter = 0;
         // 页签可见性：组件库看到 3 条轨道 + 引擎 / 像素 / 三风格；总特效看到 6 个原生类 + 来源分类
-        assert_eq!(st.visible_cats(0), vec![0, 1, 2, 9, 10, 11, 12, 13, 14]);
-        assert_eq!(st.visible_cats(1), vec![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+        assert_eq!(st.visible_cats(0), vec![0, 1, 2, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+        assert_eq!(st.visible_cats(1), vec![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
         assert_eq!(st.cat_comp_count(0), cats_track_count(&st, 0));
         assert_eq!(st.cat_comp_count(1), cats_track_count(&st, 1));
         assert_eq!(st.cat_comp_count(2), cats_track_count(&st, 2));
@@ -13078,6 +13293,44 @@ mod tests {
             assert!(!st.effect_in_cat(9, k));
             assert!(st.comp_in_cat(10, k, 0));
         }
+        // 三个引擎来源分类：Godot(15) / Unity(16) / UE(17)，按 source 自动归类、件数与库一致且都 > 0
+        for (ci, src, min_n) in [(15usize, 8u8, 30usize), (16, 9, 8), (17, 10, 5)] {
+            let want = st.effects.iter().filter(|e| e.source == src).count();
+            assert_eq!(want, min_n, "source {src} 转换数量 {want}");
+            assert_eq!(st.cat_effect_count(ci), want);
+            let multi: usize = st
+                .effects
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.source == src)
+                .map(|(k, _)| paint::layers_of(k).len())
+                .sum();
+            assert_eq!(st.cat_comp_count(ci), multi);
+            let k = st.effects.iter().position(|e| e.source == src).unwrap();
+            assert!(st.effect_in_cat(ci, k));
+            assert!(st.comp_in_cat(ci, k, 0));
+            for other in [15usize, 16, 17] {
+                if other != ci {
+                    assert!(!st.effect_in_cat(other, k));
+                    assert!(!st.comp_in_cat(other, k, 0));
+                }
+            }
+        }
+        // 搜索来源词：godot / unity / unreal 都能命中各自引擎的特效
+        for (word, src) in [("godot", 8u8), ("unity", 9), ("unreal", 10)] {
+            let toks = search_tokens(word);
+            let ks: Vec<usize> = st
+                .effects
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.source == src)
+                .map(|(k, _)| k)
+                .collect();
+            assert!(!ks.is_empty());
+            assert!(ks.iter().all(|&k| effect_matches_tokens(&st.effects[k], &toks)), "{word}");
+            let other = st.effects.iter().position(|e| e.source == src % 10 + 1).unwrap();
+            assert!(!effect_matches_tokens(&st.effects[other], &toks) || word == "unity");
+        }
     }
 
     #[test]
@@ -13117,8 +13370,8 @@ mod tests {
             assert!(st.comp_in_cat(ci, k, 0));
             assert!(!st.effect_in_cat(9, k) && !st.effect_in_cat(10, k));
         }
-        assert_eq!(st.visible_cats(0).last().copied(), Some(14));
-        assert_eq!(st.visible_cats(1).last().copied(), Some(14));
+        assert_eq!(st.visible_cats(0).last().copied(), Some(17));
+        assert_eq!(st.visible_cats(1).last().copied(), Some(17));
 
         // 默认参数：用程序主色（不是外部贴图的白）、强度 1.4、细节 55%、扭曲 45%
         let shield = st.effects.iter().position(|e| e.key == "shader.energy_shield").unwrap();
@@ -13157,7 +13410,17 @@ mod tests {
         save_categories_to(&path, &default_categories()).unwrap();
         let again = load_categories_from(&path);
         assert_eq!(again.iter().filter(|c| c.name == "着色器").count(), 1);
-        assert_eq!(again.len(), 15);
+        assert_eq!(again.len(), 18);
+        // 更老的分类文件（连 Godot / Unity / UE 都没有）：读盘后四类自动分类一起补齐
+        let older: Vec<VfxCategory> = default_categories()
+            .into_iter()
+            .filter(|c| !matches!(auto_cat(&c.name), AutoCat::Shader | AutoCat::Godot | AutoCat::Unity | AutoCat::Unreal))
+            .collect();
+        save_categories_to(&path, &older).unwrap();
+        let filled = load_categories_from(&path);
+        for name in ["着色器", "Godot", "Unity", "UE"] {
+            assert_eq!(filled.iter().filter(|c| c.name == name).count(), 1, "补齐 {name}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -13184,7 +13447,7 @@ mod tests {
 
         // 新建：新分类立刻选中；空分类在两个页签都可见（等着归类）
         let ci = st.add_category(" 角色技能 ").unwrap();
-        assert_eq!(ci, 15);
+        assert_eq!(ci, 18);
         assert_eq!(st.categories[ci].name, "角色技能");
         assert_eq!(st.cat_filter, ci + 1);
         assert!(st.visible_cats(0).contains(&ci));
@@ -13284,13 +13547,16 @@ effects = ["snow.effect"]
         )
         .unwrap();
         let clean = load_categories_from(&path);
-        assert_eq!(clean.len(), 4);
+        assert_eq!(clean.len(), 7);
         assert_eq!(clean[0].name, "治疗");
         assert_eq!(clean[0].comps, vec!["fire.effect::体积火团"]);
         assert_eq!(clean[0].effects, vec!["fire.effect"]);
         assert_eq!(clean[1].name, "一二三四");
         assert_eq!(clean[2].comps.len(), 0);
         assert_eq!(clean[3].name, "着色器", "第 73 轮：老分类文件补上着色器自动分类");
+        assert_eq!(clean[4].name, "Godot");
+        assert_eq!(clean[5].name, "Unity");
+        assert_eq!(clean[6].name, "UE");
         let _ = fs::remove_dir_all(&dir);
 
         // 删除：编号在后的分类选中位跟着前移；删除当前选中回「全部」
@@ -13298,9 +13564,9 @@ effects = ["snow.effect"]
         let d = st.delete_category(ci).unwrap();
         assert!(d.contains("主角"), "{d}");
         assert_eq!(st.cat_filter, 0);
-        assert_eq!(st.categories.len(), 16, "默认 15 个 + 截断名那个「一二三四」");
+        assert_eq!(st.categories.len(), 19, "默认 18 个 + 截断名那个「一二三四」");
         st.delete_category(st.cat_index_by_name("一二三四").unwrap()).unwrap();
-        assert_eq!(st.categories.len(), 15);
+        assert_eq!(st.categories.len(), 18);
         st.cat_filter = 5; // 原本指向「爆炸」（下标 4），删掉下标 1 后应指向「雷电」→ 下标 4
         st.delete_category(1).unwrap();
         assert_eq!(st.cat_filter, 4);
@@ -16695,6 +16961,104 @@ effects = ["snow.effect"]
         if let Some(idx) = shader {
             assert!(!VfxState::kind_has_texture(st.effects[idx].kind));
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn s79_tex_formats_sheet_persist_undo_and_reset() {
+        let dir = std::env::temp_dir().join(format!("trit-vfx-s79-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut st = VfxState::new();
+        let target = st.tex_override_target_index().expect("整套火焰片段可换贴图");
+
+        // PNG：换完是整张静态，动画关闭
+        let png = dir.join("sheet.png");
+        image::RgbaImage::from_pixel(64, 64, image::Rgba([255, 90, 20, 255]))
+            .save(&png)
+            .unwrap();
+        let msg = st.apply_tex_override_to_target(&png.display().to_string()).unwrap();
+        assert!(msg.contains("PNG"), "{msg}");
+        assert_eq!(st.clips[target].tex_sheet, TexSheetCfg::default());
+        assert!(!st.clips[target].tex_sheet.is_animated());
+
+        // 序列帧：4×4 @ 12 fps → 16 帧循环
+        let msg = st.set_tex_sheet_target(4, 4, 12.0, 0).unwrap();
+        assert!(msg.contains("4×4"), "{msg}");
+        assert!(msg.contains("16 帧"), "{msg}");
+        let cfg = st.clips[target].tex_sheet;
+        assert!(cfg.is_sheet() && cfg.is_animated());
+        assert_eq!(cfg.frame_count(), 16);
+        assert_eq!(st.render_clips()[target].tex_sheet, cfg);
+        // 越界夹紧：0 列 / 99 行 / 999 fps → 1×32 / 60 fps
+        let clamped = TexSheetCfg { cols: 0, rows: 99, fps: 999.0, frames: 0 }.clamped();
+        assert_eq!((clamped.cols, clamped.rows, clamped.fps), (1, 32, 60.0));
+        // 只播前 6 帧（末行不满的图集）
+        st.set_tex_sheet_target(4, 4, 8.0, 6).unwrap();
+        assert_eq!(st.clips[target].tex_sheet.frame_count(), 6);
+
+        // 存盘 → 重开保留列 × 行 / 帧率 / 帧数
+        let docs = st.clip_docs();
+        assert_eq!(docs[target].tex_sheet, st.clips[target].tex_sheet);
+        let mut re = VfxState::new();
+        re.clips_from_docs(&docs);
+        assert_eq!(re.clips[target].tex_sheet, st.clips[target].tex_sheet);
+        // 旧工程没有 tex_sheet 字段 → 默认整张静态
+        let mut old = docs.clone();
+        old[target].tex_sheet = TexSheetCfg::default();
+        let mut re_old = VfxState::new();
+        re_old.clips_from_docs(&old);
+        assert!(!re_old.clips[target].tex_sheet.is_sheet());
+
+        // 撤销 / 重做序列帧设置（clips_equal 必须比较 tex_sheet）
+        st.undo();
+        assert_eq!(st.clips[target].tex_sheet.frames, 0);
+        st.undo();
+        assert!(!st.clips[target].tex_sheet.is_sheet());
+        st.redo();
+        assert_eq!((st.clips[target].tex_sheet.cols, st.clips[target].tex_sheet.rows), (4, 4));
+
+        // 换另一张图 → 序列帧切法复位（避免新图被旧网格切碎）
+        let png2 = dir.join("other.png");
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([20, 220, 255, 255]))
+            .save(&png2)
+            .unwrap();
+        st.apply_tex_override_to_target(&png2.display().to_string()).unwrap();
+        assert_eq!(st.clips[target].tex_sheet, TexSheetCfg::default());
+        // 没换贴图不能设序列帧
+        st.restore_tex_override().unwrap();
+        assert!(st.set_tex_sheet_target(2, 2, 12.0, 0).is_err());
+
+        // JPG / GIF 也接受（GIF 提示动图自动播放）
+        let jpg = dir.join("tex.jpg");
+        let rgb = vec![180u8; 32 * 32 * 3];
+        image::save_buffer_with_format(&jpg, &rgb, 32, 32, image::ColorType::Rgb8, image::ImageFormat::Jpeg)
+            .unwrap();
+        let msg = st.apply_tex_override_to_target(&jpg.display().to_string()).unwrap();
+        assert!(msg.contains("JPG"), "{msg}");
+        let gif = dir.join("anim.gif");
+        {
+            let file = fs::File::create(&gif).unwrap();
+            let mut enc = image::codecs::gif::GifEncoder::new(file);
+            for c in [[255u8, 0, 0, 255], [0, 255, 0, 255]] {
+                let frame = image::Frame::from_parts(
+                    image::RgbaImage::from_pixel(16, 16, image::Rgba(c)),
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(100, 1),
+                );
+                enc.encode_frame(frame).unwrap();
+            }
+        }
+        let msg = st.apply_tex_override_to_target(&gif.display().to_string()).unwrap();
+        assert!(msg.contains("GIF"), "{msg}");
+        assert!(msg.contains("自动"), "{msg}");
+        assert!(VfxState::tex_path_is_gif(&gif.display().to_string()));
+        // 不支持的文本文件 → 明确报错
+        let txt = dir.join("note.txt");
+        fs::write(&txt, "not an image").unwrap();
+        let err = st.apply_tex_override_to_target(&txt.display().to_string()).unwrap_err();
+        assert!(err.contains("PNG") && err.contains("GIF"), "{err}");
         let _ = fs::remove_dir_all(&dir);
     }
 }

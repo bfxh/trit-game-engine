@@ -4660,3 +4660,37 @@ ender.asset / prefab.source / prefab.base / name / transform → 外观资源 / 
 | `editor-ui/Cargo.toml` / `Cargo.lock` / `VERSION` / `CHANGELOG.md` / 根 `README.md` | 版本 0.75.0 与说明 |
 | `editor-ui/shots/s78-*.png`、`shots/README.md` | 7 张截图与说明 |
 | `C:\Users\lbx13\Desktop\引擎编辑器.exe`、`dist\TRIT-Editor-0.75.0-*` | v0.75.0 桌面 exe、ZIP、Setup |
+
+## §80 v0.77.0：Godot / Unity / UE5 特效转换接入（+43 套）
+
+### ① 三引擎转换管线 `scripts/vfx-build/build_engine_effects.py`
+
+- **Godot 4**（GODOT-VFX-LIBRARY，MIT，30 个 `.tscn`）：解析 CPUParticles2D / GPUParticles2D、ParticleProcessMaterial（ring / radial / tangential）、Curve（`_data` 采样 12 点）、Gradient（color_ramp / GradientTexture1D）、CanvasItemMaterial（blend_mode=1 → 加色）与 ext_resource 贴图；每个粒子节点 → 一个可单独拆分的层。闪电链保留 6 个链段（「闪电链·第一节…第六节」），其余 29 套单层；贴地法阵 / 连击环 / 传送门 / 灵光走 `track=2`。
+- **Unity**（Particle-System-Unity，Apache-2.0）：解包 `.unitypackage`（asset + asset.meta）→ 从 `Resources_Holder_Singleton.cs` 8 个索引块提取 maxParticles / startLifetime / startSize / startSpeed / rateOverTime / 发射形状 / GradientColorKey·AlphaKey / 材质名，再按 `.mat` 的 `_MainTex.guid` 找 8 张 128/256 PNG 粒子图。
+- **UE5 Niagara**（DreamFX，MIT 文本 DSL）：解析 `.dfs` 的 System / Properties（含 Group 内字段继续读出 Tint）/ Emitter / SpawnBurst_Instantaneous / SpawnRate / InitializeParticle（Lifetime、UniformSpriteSize）/ AddVelocityInCone / GravityForce / Drag / ScaleSpriteSize（FloatCurve）/ HLSL 颜色（`saturate(1.0 - Particles.NormalizedAge)` → alpha 线性淡出）；无贴图按系统类型给 4 张程序贴图（soft dot / spark streak / smoke puff / soft ring）。
+- 追加贴图 18 张（Godot 原图 4 + 共享 soft dot/ring 2 + Unity 8 + UE 4），全部转 RGBA PNG 压入 `sheets.bin`；重复运行会先剔除旧 `godot:/unity:/ue:` 条目再追加（备份在 `D:\tmp\vfx_pack\pre_engine_backup`）。库：textures 2,032、外部 effects 2,547（source 8=30 / 9=8 / 10=5）、+25 着色器 +8 原生 = **2,580 套**。
+
+### ② 分类 / 标签 / 搜索 / UI
+
+- `vfx.rs`：`AutoCat` 新增 `Godot / Unity / Unreal`，`auto_cat_source` → 8 / 9 / 10；`default_categories()` 追加「Godot」「Unity」「UE」，`load_categories_from` 给老分类文件自动补齐四类（着色器 / Godot / Unity / UE，满 24 类时优先挪末尾空手动分类）；`clean_cat_name` 对自动分类名豁免 4 字截断（Godot / Unity 原样显示）。
+- 来源标签「Godot / Unity / UE」；来源搜索词 `godot 戈多`、`unity 优尼提 u3d`、`ue unreal 虚幻 尼亚加拉 niagara`；设置页特效库统计行追加 Godot / Unity / UE 计数。
+- 左侧分类栏改成可滚动（`allocate_ui_with_layout(66, body_h)` + `ScrollArea::vertical`），分类多了不再被底部裁掉；整套特效页加「外部引擎」小标题。
+
+### ③ 真机验证（release exe `00.077.0`，隔离 `EDITOR_DATA_DIR`，1440×900，7 张 `shots/s80-*.png`）
+
+- 左栏滚轮下滑出现「外部引擎」→ Godot / Unity / UE（`s80-01`）。
+- Godot 分类 30 套（卡片来源标签 Godot）；选中「连击光环」视口显示角色脚下橙色贴地光环（`s80-02`、`s80-03`）；Godot「战斗粒子」光点爆发正常（`s80/s80data-3` 实测）。
+- Unity 分类 8 套；选中「星屑飘散」视口显示角色四周星屑粒子，右栏标题 `unity:particle_system_unity/00`（`s80-04`、`s80-05`）。
+- UE 分类 5 套；选中「卡通命中火花」暂停拖到 0.09s 视口显示角色脚边橙色火花（`s80-06`、`s80-07`）。
+
+### ④ 测试 / 版本 / 待办
+
+- 单测更新：三引擎数量断言（30 / 8 / 5 = 43）、分类计数 / 归属互斥、来源搜索词命中、老分类文件补齐；`cargo test -p editor-app --offline` **155 passed / 0 failed / 1 ignored**，`cargo check -p editor-app --tests --offline` 0 warning。
+- 版本 `0.77.0`（顶栏 `00.077.0`）；桌面 `引擎编辑器.exe` 已更新（162.8 MB，SHA-256 `738191A8FF1909130939778EB5F56C4B3F726F563A1E6ACB17F7F6A7C336EA29`）。
+- 边界：Godot 示例场景多数无贴图 → 用程序 soft dot / ring 代替；UE DreamFX 文本源无贴图 → 4 张程序贴图；`NS_DreamFXDynamicMesh`（DynamicMesh 语法非 Emitter）暂未转换；Unity 只解析本粒子包自带的 C# 参数，不通用解析任意 `.prefab/.unity` YAML。
+
+## §79 v0.76.0：换贴图支持度扩展（序列帧 / GIF / JPG / WebP / BMP / TGA）
+
+- image features 扩为 `png / jpeg / webp / gif / bmp / tga`；右键菜单「换贴图（PNG / JPG / GIF / 序列帧）…」，`guess_format` 校验。
+- `TexSheetCfg { cols, rows, fps, frames }` 随 `VfxClipDoc.tex_sheet` 落盘；右栏「组件贴图」序列帧列×行 + fps + chip「1×1 / 2×2 / 4×4 / 8×8」（默认 12 fps）；渲染行优先切格，0 fps 停第 0 帧；GIF 多帧按帧延时循环（最多 120 帧），静态图最长边 2048 缩小。
+- 单测 `s79_tex_formats_sheet_persist_undo_and_reset`、`s79_sheet_frame_uv_and_gif_timing`；真机 4×4@12fps 序列帧、GIF、JPG 保存重启回读（`shots/s79-02…06-*.png`）。
