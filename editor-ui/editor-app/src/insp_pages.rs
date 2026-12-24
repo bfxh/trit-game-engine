@@ -3,6 +3,7 @@
 use crate::app::EditorApp;
 use editor_core::assetlib::{self, AssetKind, AssetLibrary, LibRegistry};
 use editor_core::mapgen::{self, MapGenParams, MapStyle};
+use crate::render3d::RenderSettings;
 use editor_core::shell::{self, GameRules, ModuleLoad};
 use egui::{
     self, vec2, Align2, Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, Stroke,
@@ -13,8 +14,8 @@ use ui_kit::inspector::{Icon, InspectorState, Tab};
 use ui_kit::theme::{Colors, Theme};
 use ui_kit::widgets as w;
 
-/// 场景工作区右栏内置页签（v0.79.0：新增「地图」页）。
-pub const SCENE_TABS: [Tab; 4] = [
+/// 场景工作区右栏内置页签（v0.79.0 加「地图」，v0.80.0 加「渲染」）。
+pub const SCENE_TABS: [Tab; 5] = [
     Tab {
         icon: Icon::Cube,
         label: "物体属性",
@@ -30,6 +31,10 @@ pub const SCENE_TABS: [Tab; 4] = [
     Tab {
         icon: Icon::Folder,
         label: "素材库",
+    },
+    Tab {
+        icon: Icon::Sliders,
+        label: "渲染",
     },
 ];
 
@@ -682,6 +687,102 @@ pub fn draw_map_page(ui: &mut Ui, theme: &Theme) -> Option<String> {
     toast
 }
 
+/// 右栏「渲染」页（v0.80.0，场景工作区第 5 个内置页）：编辑 `SceneRenderer.settings` 后处理参数。
+/// 返回 true 表示有改动；缓存键自带 settings 指纹，下一帧视口自动重渲。
+pub fn draw_render_page(ui: &mut Ui, theme: &Theme, s: &mut RenderSettings) -> bool {
+    let before = s.sanitized();
+    page_scroll(ui, |ui| {
+        card(ui, theme, "渲染 · 后处理", Some("实时预览"), |ui| {
+            insp::note(
+                ui,
+                theme,
+                "场景视口现在走线性 HDR 光栅化 + 后处理管线：曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB。参数改完立刻重渲（相机 / 场景 / 设置都在缓存键里），偏好随 ui.toml 落盘。",
+            );
+        });
+        ui.add_space(8.0);
+        card(ui, theme, "预设", None, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                for (i, name) in RenderSettings::PRESETS.iter().enumerate() {
+                    let cur = *s == RenderSettings::preset(i).sanitized();
+                    if w::chip(ui, theme, name, cur).clicked() {
+                        *s = RenderSettings::preset(i);
+                    }
+                }
+            });
+        });
+        ui.add_space(8.0);
+        card(ui, theme, "曝光与色调", None, |ui| {
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "曝光", 60.0);
+                w::drag_value(ui, &mut s.exposure, 0.01, 70.0);
+                ui.label(w::dim(theme, "0.25–4.0"));
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "暗角", 60.0);
+                w::drag_value(ui, &mut s.vignette, 0.01, 70.0);
+                ui.label(w::dim(theme, "0–1.0"));
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "色调映射", 60.0);
+                if w::chip(ui, theme, "开", s.tonemap).clicked() {
+                    s.tonemap = true;
+                }
+                if w::chip(ui, theme, "关", !s.tonemap).clicked() {
+                    s.tonemap = false;
+                }
+            });
+            ui.label(w::dim(theme, "色调映射 = ACES 风格压高光；关掉时超过 1 的线性亮度直接截断。"));
+        });
+        ui.add_space(8.0);
+        card(ui, theme, "泛光（Bloom）", None, |ui| {
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "强度", 60.0);
+                w::drag_value(ui, &mut s.bloom, 0.01, 70.0);
+                ui.label(w::dim(theme, "0–2.0"));
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "阈值", 60.0);
+                w::drag_value(ui, &mut s.bloom_threshold, 0.01, 70.0);
+                ui.label(w::dim(theme, "0.2–4.0"));
+            });
+            ui.label(w::dim(theme, "只让线性亮度超过阈值的几何像素（自发光水晶等）泛光；1/4 分辨率两次盒式模糊。"));
+        });
+        ui.add_space(8.0);
+        card(ui, theme, "背景", None, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                for (i, name) in RenderSettings::BG_LABELS.iter().enumerate() {
+                    if w::chip(ui, theme, name, s.bg as usize == i).clicked() {
+                        s.bg = i as u8;
+                    }
+                }
+            });
+            ui.label(w::dim(theme, "透明 = 背景 alpha 0 透出视口网格；暮色 / 夜空 = 纵向渐变不透明背景。"));
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            if w::chip(ui, theme, "恢复默认", false).clicked() {
+                *s = RenderSettings::default();
+            }
+        });
+    });
+    *s = s.sanitized();
+    *s != before
+}
+
+/// 没接真渲染的旧 demo 右栏用：设置存 egui 临时数据，不落盘。
+pub fn draw_render_page_temp(ui: &mut Ui, theme: &Theme) {
+    let id = egui::Id::new("trit_render_settings_demo");
+    let mut s = ui
+        .ctx()
+        .data(|d| d.get_temp::<RenderSettings>(id))
+        .unwrap_or_default();
+    let _ = draw_render_page(ui, theme, &mut s);
+    ui.ctx().data_mut(|d| d.insert_temp(id, s));
+}
+
 /// 真实内核场景右栏（`KernelScene::right_panel`）用的引擎壳上下文：
 /// 从 `EditorApp` 拆分借出三个字段，避免把整个 App 借给内核场景。
 pub struct ShellCtx<'a> {
@@ -878,12 +979,14 @@ mod tests {
         st2.custom_tabs.push(insp::CustomTab::default());
         st2.tabs[1] = 3;
         assert_eq!(page_of(&st2, 1, VFX_TABS.len()), insp::Page::Custom(0));
-        assert_eq!(SCENE_TABS.len(), 4);
+        assert_eq!(SCENE_TABS.len(), 5);
         assert!(SCENE_TABS[1].icon == Icon::Shield);
-        // v0.79.0：地图页排在约束之后、素材库之前
+        // v0.79.0：地图页排在约束之后、素材库之前；v0.80.0：渲染页排最后
         assert_eq!(SCENE_TABS[2].label, "地图生成");
         assert!(SCENE_TABS[2].icon == Icon::Map);
         assert!(SCENE_TABS[3].icon == Icon::Folder);
+        assert_eq!(SCENE_TABS[4].label, "渲染");
+        assert!(SCENE_TABS[4].icon == Icon::Sliders);
         assert!(VFX_TABS[0].icon == Icon::Spark);
     }
 
@@ -940,6 +1043,38 @@ mod tests {
         // 超小窗口：max 下限 300，默认/min 都收到 300
         let (mn, def, mx) = right_panel_widths_for(500.0);
         assert_eq!((mn, def, mx), (300.0, 300.0, 300.0));
+    }
+
+    #[test]
+    fn s83_render_settings_presets_and_sanitize() {
+        assert_eq!(RenderSettings::PRESETS.len(), 4);
+        assert_eq!(RenderSettings::BG_LABELS.len(), 3);
+        // 默认：色调映射开、背景透明、有微弱泛光与暗角
+        let d = RenderSettings::default();
+        assert!(d.tonemap && d.bg == 0 && d.bloom > 0.0 && d.vignette > 0.0);
+        // 干净预设：关掉全部后处理
+        let clean = RenderSettings::preset(3);
+        assert!(!clean.tonemap && clean.bloom == 0.0 && clean.vignette == 0.0 && clean.bg == 0);
+        // 越界 / NaN 夹紧回合法范围
+        let bad = RenderSettings {
+            exposure: f32::NAN,
+            tonemap: true,
+            bloom: 99.0,
+            bloom_threshold: -5.0,
+            vignette: 3.0,
+            bg: 9,
+        }
+        .sanitized();
+        assert_eq!(bad.exposure, 1.0);
+        assert_eq!(bad.bloom, 2.0);
+        assert_eq!(bad.bloom_threshold, 0.2);
+        assert_eq!(bad.vignette, 1.0);
+        assert_eq!(bad.bg, 2);
+        // 指纹：参数变化 → 键变化；+0.0 与 -0.0 归一后相同
+        assert_ne!(d.key(), clean.key());
+        let mut z = clean;
+        z.vignette = -0.0;
+        assert_eq!(z.key(), clean.key());
     }
 
     #[test]

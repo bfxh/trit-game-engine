@@ -4155,6 +4155,12 @@ impl KernelScene {
                         ui_kit::inspector::Page::Builtin(2) => {
                             let _ = crate::insp_pages::draw_map_page(ui, theme);
                         }
+                        ui_kit::inspector::Page::Builtin(3) => {
+                            crate::insp_pages::draw_libraries_page(ui, theme, &mut *shell.asset_libs);
+                        }
+                        ui_kit::inspector::Page::Builtin(4) => {
+                            let _ = crate::insp_pages::draw_render_page(ui, theme, &mut self.renderer.settings);
+                        }
                         ui_kit::inspector::Page::Builtin(_) => {
                             crate::insp_pages::draw_libraries_page(ui, theme, &mut *shell.asset_libs);
                         }
@@ -4904,6 +4910,12 @@ ui.horizontal(|ui| {
                         ui_kit::inspector::Page::Builtin(2) => {
                             let _ = crate::insp_pages::draw_map_page(ui, theme);
                         }
+                        ui_kit::inspector::Page::Builtin(3) => {
+                            crate::insp_pages::draw_libraries_page(ui, theme, &mut *shell.asset_libs);
+                        }
+                        ui_kit::inspector::Page::Builtin(4) => {
+                            let _ = crate::insp_pages::draw_render_page(ui, theme, &mut k.renderer.settings);
+                        }
                         ui_kit::inspector::Page::Builtin(_) => {
                             crate::insp_pages::draw_libraries_page(ui, theme, &mut *shell.asset_libs);
                         }
@@ -4939,7 +4951,7 @@ ui.horizontal(|ui| {
             .map(|id| self.thumbs.get(*id).map(|t| t.id()))
             .collect();
         {
-            let k: &KernelScene = &*self;
+            let k: &mut KernelScene = &mut *self;
             let (wmin, wdef, wmax) = crate::insp_pages::right_panel_widths(ctx);
             egui::SidePanel::right("scene_inspector_v78b")
                 .resizable(true)
@@ -5051,6 +5063,12 @@ ui.horizontal(|ui| {
                         }
                         ui_kit::inspector::Page::Builtin(2) => {
                             let _ = crate::insp_pages::draw_map_page(ui, theme);
+                        }
+                        ui_kit::inspector::Page::Builtin(3) => {
+                            crate::insp_pages::draw_libraries_page(ui, theme, &mut *shell.asset_libs);
+                        }
+                        ui_kit::inspector::Page::Builtin(4) => {
+                            let _ = crate::insp_pages::draw_render_page(ui, theme, &mut k.renderer.settings);
                         }
                         ui_kit::inspector::Page::Builtin(_) => {
                             crate::insp_pages::draw_libraries_page(ui, theme, &mut *shell.asset_libs);

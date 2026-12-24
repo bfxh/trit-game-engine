@@ -4784,3 +4784,30 @@ ender.asset / prefab.source / prefab.base / name / transform → 外观资源 / 
 - `cargo test -p editor-core -p ui-kit -p editor-app --offline`：editor-core **47 passed**、ui-kit **3 passed**、editor-app **165 passed / 0 failed / 1 ignored**；`cargo check -p editor-app --tests --offline` 0 warning。版本 `0.79.0`（顶栏 `00.079.0`）。
 - 实拍：`shots/s82-01-scene-map.png`（地图页：风格 / 预览 / 换种子 / 导出 PNG，390 宽右栏）、`s82-02-scene-libs.png`（素材库页：路径输入 + 登记路径 + `.blend` 头摘要）、`s82-03-vfx.png`（特效工作区懒加载后仍显示 2580 套并正常渲染火焰）。
 
+## §83 v0.80.0：渲染后处理管线 · 右栏「渲染」页
+
+### ① 线性 HDR 光栅化 + `post_process`
+
+- `render3d.rs` 的 `render_pixels_subset` 改为在线性 HDR f32 缓冲里着色（每像素 `[f32;3]`，按行带并行，`depth` 记录覆盖），再调用 `post_process(&hdr, &depth, w, h, &settings) -> Vec<u8>` 输出 sRGB8 RGBA：
+  1. 曝光：几何像素（及不透明背景）乘以 `exposure`，非有限值清 0、负值截 0；
+  2. 泛光：只统计「有深度且线性亮度 > bloom_threshold」的像素，降到 1/4 分辨率，水平 / 垂直各两次半径 3 的盒式模糊，双线性插值叠回 `bloom * small`；透明背景（`bg=0`）不叠泛光；
+  3. 暗角：`1 - vignette * d^2`，`d` 为归一化椭圆径向距离；
+  4. 色调映射：开 → ACES 风格曲线压高光；关 → `clamp(0,1)` 硬截断；
+  5. 输出：`lin_to_srgb8` + alpha（透明背景仍为 0；`bg!=0` 时全画面 alpha 255）。
+- `RenderSettings { exposure, tonemap, bloom, bloom_threshold, vignette, bg }`：默认 `1.0 / true / 0.30 / 1.0 / 0.20 / 0`；`sanitized()` 夹紧范围（NaN 回默认），`key() -> [u32;6]`；`PRESETS` 4 个（默认 / 电影 / 明亮 / 干净），`BG_LABELS` 3 个（透明 / 暮色 / 夜空）与 `bg_color()` 纵向渐变。
+- `SceneRenderer.settings` 为当前渲染设置；`RenderKey` 加 `settings: [u32;6]` 指纹，改任一参数下一帧自动重渲。
+
+### ② 场景右栏第 5 页「渲染」（仿 Blender Properties）
+
+- `SCENE_TABS` 扩为 5 页：物体属性 Cube / 引擎约束 Shield / 地图生成 Map / 素材库 Folder / **渲染 Sliders**；`insp_pages::draw_render_page(ui, theme, &mut RenderSettings) -> bool` 分区卡片：说明（HDR 后处理链路）→ 预设（4 chip，高亮当前预设）→ 曝光与色调（曝光 / 暗角 / 色调映射开·关）→ 泛光（强度 / 阈值）→ 背景（透明 / 暮色 / 夜空）→ 恢复默认；改完 `sanitized()` 并返回是否有改动。
+- `kernel_scene.rs` 三处右栏（无选中 / 单选 / 多选）`Builtin(4)` 调用 `draw_render_page(ui, theme, &mut k.renderer.settings)`（单选分支把 `k` 借出改为 `&mut KernelScene`）；`Builtin(3)` 素材库、`Builtin(_)` 兜底素材库；旧 demo `scene.rs` 的 `Builtin(4)` 调 `draw_render_page_temp`（设置存 egui 临时数据，不落盘）。
+
+### ③ 持久化
+
+- `UiSettings` 增加 `render: crate::render3d::RenderSettings`（`#[serde(default)]` 字段级兼容）：`Default` 用默认渲染设置；`from_app` 取 `app.kernel.as_ref().map(|k| k.renderer.settings).unwrap_or_default()`；`apply_to` 写回 `app.kernel.as_mut()` 并 `sanitized()`；旧版 `ui.toml` 没有 `[render]` 时回默认。
+
+### ④ 测试 / 实拍
+
+- `cargo test -p editor-core -p ui-kit -p editor-app --offline`：editor-core **47 passed**、ui-kit **3 passed**、editor-app **168 passed / 0 failed / 1 ignored**；`cargo check -p editor-app --tests --offline` 0 warning。版本 `0.80.0`（顶栏 `00.080.0`）。
+- 新增单测：`render3d::tests::s83_postprocess_exposure_tonemap_bloom_bg_and_vignette`（干净预设透明度 / 曝光翻倍 / ACES 压高光 / 泛光外溢到相邻背景 / 暗角 / 尺寸不匹配返回空）、`insp_pages::tests::s83_render_settings_presets_and_sanitize`（预设 / NaN 与越界夹紧 / 指纹 +0.0 归一）、`persist::tests::s83_render_settings_roundtrip_and_old_toml_defaults`（保存恢复 + 旧档缺 `[render]` 回默认）。
+- 实拍：`shots/s83-01-scene-render.png`（渲染页，顶栏 `00.080.0`，右栏 5 个图标页签第 5 个选中，默认参数 + 透明背景）、`s83-02-render-cinematic.png`（点「电影」预设：曝光 1.12 / 暗角 0.42 / 泛光 0.85·阈值 0.85 / 暮色渐变背景，场景与渐变立即重渲）。

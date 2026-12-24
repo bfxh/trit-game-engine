@@ -21,7 +21,7 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use trit_scene::{ComponentValue, EntityId, Scene};
 
 use crate::kernel_scene::OrbitCam;
@@ -587,6 +587,307 @@ pub(crate) fn load_glb_world_mesh(path: &Path) -> Option<(Vec<[f32; 3]>, Vec<[u3
     }
 }
 
+// ─────────────────────────── 渲染设置（后处理） ───────────────────────────
+
+/// 场景视口后处理参数（v0.80.0）。线性 HDR 光栅化后统一做：曝光 → 泛光 → 色调映射 → 暗角 → sRGB。
+/// 存在 `SceneRenderer.settings` 里，随 `ui.toml` 落盘；改动会进缓存键触发重渲。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RenderSettings {
+    /// 曝光倍率（0.25..=4.0，默认 1.0）。
+    pub exposure: f32,
+    /// ACES 风格色调映射（默认开：高光压回、不直接爆白）。
+    pub tonemap: bool,
+    /// 泛光强度（0..=2.0，默认 0.30；0 = 关）。
+    pub bloom: f32,
+    /// 泛光亮度阈值（0.2..=4.0，默认 1.0；只让自发光 / 高光部分泛光）。
+    pub bloom_threshold: f32,
+    /// 暗角强度（0..=1.0，默认 0.20；0 = 关）。
+    pub vignette: f32,
+    /// 背景：0 透明（默认，透出网格）/ 1 暮色渐变 / 2 夜空渐变。
+    pub bg: u8,
+}
+
+impl Default for RenderSettings {
+    fn default() -> Self {
+        Self {
+            exposure: 1.0,
+            tonemap: true,
+            bloom: 0.30,
+            bloom_threshold: 1.0,
+            vignette: 0.20,
+            bg: 0,
+        }
+    }
+}
+
+impl RenderSettings {
+    pub fn sanitized(mut self) -> Self {
+        let f = |v: f32, lo: f32, hi: f32, d: f32| {
+            if v.is_finite() {
+                v.clamp(lo, hi)
+            } else {
+                d
+            }
+        };
+        self.exposure = f(self.exposure, 0.25, 4.0, 1.0);
+        self.bloom = f(self.bloom, 0.0, 2.0, 0.30);
+        self.bloom_threshold = f(self.bloom_threshold, 0.2, 4.0, 1.0);
+        self.vignette = f(self.vignette, 0.0, 1.0, 0.20);
+        self.bg = self.bg.min(2);
+        self
+    }
+
+    /// 进缓存键用的整数指纹（f32 用位模式，+0.0 归一）。
+    pub fn key(self) -> [u32; 6] {
+        let s = self.sanitized();
+        let bits = |v: f32| if v == 0.0 { 0 } else { v.to_bits() };
+        [
+            bits(s.exposure),
+            s.tonemap as u32,
+            bits(s.bloom),
+            bits(s.bloom_threshold),
+            bits(s.vignette),
+            s.bg as u32,
+        ]
+    }
+
+    /// 预设：0 默认 / 1 电影 / 2 明亮 / 3 干净（无后处理）。
+    pub const PRESETS: [&'static str; 4] = ["默认", "电影", "明亮", "干净"];
+
+    pub fn preset(i: usize) -> Self {
+        match i {
+            1 => Self {
+                exposure: 1.12,
+                tonemap: true,
+                bloom: 0.85,
+                bloom_threshold: 0.85,
+                vignette: 0.42,
+                bg: 1,
+            },
+            2 => Self {
+                exposure: 1.45,
+                tonemap: true,
+                bloom: 0.25,
+                bloom_threshold: 1.4,
+                vignette: 0.06,
+                bg: 2,
+            },
+            3 => Self {
+                exposure: 1.0,
+                tonemap: false,
+                bloom: 0.0,
+                bloom_threshold: 1.0,
+                vignette: 0.0,
+                bg: 0,
+            },
+            _ => Self::default(),
+        }
+    }
+
+    pub const BG_LABELS: [&'static str; 3] = ["透明", "暮色", "夜空"];
+}
+
+/// 背景渐变（线性空间）：按归一化纵向位置 t（0 顶 → 1 底）插值。
+fn bg_color(bg: u8, t: f32) -> [f32; 3] {
+    let (top, bot) = match bg {
+        1 => ([0.035, 0.045, 0.115], [0.30, 0.155, 0.13]),
+        2 => ([0.004, 0.010, 0.032], [0.035, 0.065, 0.135]),
+        _ => ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
+    };
+    [
+        top[0] + (bot[0] - top[0]) * t,
+        top[1] + (bot[1] - top[1]) * t,
+        top[2] + (bot[2] - top[2]) * t,
+    ]
+}
+
+fn blur_h(src: &[[f32; 3]], dst: &mut [[f32; 3]], w: usize, h: usize, r: i32) {
+    let norm = 1.0 / (2 * r + 1) as f32;
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = [0.0f32; 3];
+            for dx in -r..=r {
+                let sx = (x as i32 + dx).clamp(0, w as i32 - 1) as usize;
+                let c = src[y * w + sx];
+                for k in 0..3 {
+                    acc[k] += c[k];
+                }
+            }
+            dst[y * w + x] = [acc[0] * norm, acc[1] * norm, acc[2] * norm];
+        }
+    }
+}
+
+fn blur_v(src: &[[f32; 3]], dst: &mut [[f32; 3]], w: usize, h: usize, r: i32) {
+    let norm = 1.0 / (2 * r + 1) as f32;
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = [0.0f32; 3];
+            for dy in -r..=r {
+                let sy = (y as i32 + dy).clamp(0, h as i32 - 1) as usize;
+                let c = src[sy * w + x];
+                for k in 0..3 {
+                    acc[k] += c[k];
+                }
+            }
+            dst[y * w + x] = [acc[0] * norm, acc[1] * norm, acc[2] * norm];
+        }
+    }
+}
+
+/// 线性 HDR（RGB f32）+ 深度掩码 → 后处理成 RGBA8（sRGB）。
+/// 纯函数，供 `render_pixels_subset` 调用，也方便单测直接喂合成像素验证曝光 / 泛光 / 背景。
+pub fn post_process(
+    hdr: &[f32],
+    depth: &[f32],
+    w: u32,
+    h: u32,
+    settings: &RenderSettings,
+) -> Vec<u8> {
+    let s = settings.sanitized();
+    let w = w as usize;
+    let h = h as usize;
+    let n = w * h;
+    if n == 0 || hdr.len() < n * 3 || depth.len() < n {
+        return Vec::new();
+    }
+    let mut img = vec![[0.0f32; 3]; n];
+    let mut mask = vec![false; n];
+    for y in 0..h {
+        let ty = if h > 1 { y as f32 / (h - 1) as f32 } else { 0.0 };
+        let bg = bg_color(s.bg, ty);
+        for x in 0..w {
+            let i = y * w + x;
+            let geom = depth[i] > 0.0;
+            mask[i] = geom;
+            let mut c = if geom {
+                let o = i * 3;
+                [
+                    hdr[o] * s.exposure,
+                    hdr[o + 1] * s.exposure,
+                    hdr[o + 2] * s.exposure,
+                ]
+            } else if s.bg != 0 {
+                [bg[0] * s.exposure, bg[1] * s.exposure, bg[2] * s.exposure]
+            } else {
+                [0.0, 0.0, 0.0]
+            };
+            for k in 0..3 {
+                if !c[k].is_finite() {
+                    c[k] = 0.0;
+                }
+                c[k] = c[k].max(0.0);
+            }
+            img[i] = c;
+        }
+    }
+    // 泛光：只取几何像素超过阈值的部分 → 1/4 分辨率 → 两次盒式模糊 → 双线性叠加。
+    if s.bloom > 0.001 {
+        let qw = (w + 3) / 4;
+        let qh = (h + 3) / 4;
+        if qw > 0 && qh > 0 {
+            let mut small = vec![[0.0f32; 3]; qw * qh];
+            for qy in 0..qh {
+                for qx in 0..qw {
+                    let mut acc = [0.0f32; 3];
+                    let mut cnt = 0.0f32;
+                    for by in 0..4 {
+                        let y = qy * 4 + by;
+                        if y >= h {
+                            break;
+                        }
+                        for bx in 0..4 {
+                            let x = qx * 4 + bx;
+                            if x >= w {
+                                break;
+                            }
+                            let i = y * w + x;
+                            if mask[i] {
+                                for k in 0..3 {
+                                    acc[k] += (img[i][k] - s.bloom_threshold).max(0.0);
+                                }
+                            }
+                            cnt += 1.0;
+                        }
+                    }
+                    let inv = if cnt > 0.0 { 1.0 / cnt } else { 0.0 };
+                    small[qy * qw + qx] = [acc[0] * inv, acc[1] * inv, acc[2] * inv];
+                }
+            }
+            let mut tmp = vec![[0.0f32; 3]; qw * qh];
+            for _ in 0..2 {
+                blur_h(&small, &mut tmp, qw, qh, 3);
+                blur_v(&tmp, &mut small, qw, qh, 3);
+            }
+            for y in 0..h {
+                for x in 0..w {
+                    let i = y * w + x;
+                    if !mask[i] && s.bg == 0 {
+                        continue;
+                    }
+                    let fx = (x as f32 + 0.5) / 4.0 - 0.5;
+                    let fy = (y as f32 + 0.5) / 4.0 - 0.5;
+                    let x0 = fx.floor() as i32;
+                    let y0 = fy.floor() as i32;
+                    let tx = fx - x0 as f32;
+                    let ty = fy - y0 as f32;
+                    let g = |ix: i32, iy: i32| -> [f32; 3] {
+                        if ix < 0 || iy < 0 || ix >= qw as i32 || iy >= qh as i32 {
+                            [0.0; 3]
+                        } else {
+                            small[iy as usize * qw + ix as usize]
+                        }
+                    };
+                    let c00 = g(x0, y0);
+                    let c10 = g(x0 + 1, y0);
+                    let c01 = g(x0, y0 + 1);
+                    let c11 = g(x0 + 1, y0 + 1);
+                    for k in 0..3 {
+                        let top = c00[k] + (c10[k] - c00[k]) * tx;
+                        let bot = c01[k] + (c11[k] - c01[k]) * tx;
+                        img[i][k] += (top + (bot - top) * ty) * s.bloom;
+                    }
+                }
+            }
+        }
+    }
+    // 暗角 → 色调映射 → sRGB8。
+    let mut out = vec![0u8; n * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let opaque = mask[i] || s.bg != 0;
+            if !opaque {
+                continue;
+            }
+            let mut c = img[i];
+            if s.vignette > 0.0 && w > 1 && h > 1 {
+                let nx = (x as f32 / (w - 1) as f32) * 2.0 - 1.0;
+                let ny = (y as f32 / (h - 1) as f32) * 2.0 - 1.0;
+                let d = ((nx * nx * 0.85 + ny * ny).sqrt() / 1.35).min(1.0);
+                let f = 1.0 - s.vignette * d * d;
+                for k in 0..3 {
+                    c[k] *= f;
+                }
+            }
+            for k in 0..3 {
+                c[k] = if s.tonemap {
+                    tonemap(c[k])
+                } else {
+                    c[k].clamp(0.0, 1.0)
+                };
+            }
+            let o = i * 4;
+            out[o] = lin_to_srgb8(c[0]);
+            out[o + 1] = lin_to_srgb8(c[1]);
+            out[o + 2] = lin_to_srgb8(c[2]);
+            out[o + 3] = 255;
+        }
+    }
+    out
+}
+
 // ─────────────────────────── 渲染器 ───────────────────────────
 
 #[derive(Clone, PartialEq, Eq)]
@@ -595,6 +896,8 @@ struct RenderKey {
     h: u32,
     cam: [u32; 6],
     sig: u64,
+    /// v0.80.0：后处理参数指纹（改曝光 / 泛光 / 背景等要重渲）。
+    settings: [u32; 6],
 }
 
 #[derive(Clone)]
@@ -657,6 +960,8 @@ pub struct SceneRenderer {
     pub last_ms: f32,
     pub last_tris: u32,
     pub last_size: [u32; 2],
+    /// v0.80.0：后处理设置（曝光 / 色调映射 / 泛光 / 暗角 / 背景），随 ui.toml 落盘。
+    pub settings: RenderSettings,
 }
 
 impl SceneRenderer {
@@ -673,6 +978,7 @@ impl SceneRenderer {
             last_ms: 0.0,
             last_tris: 0,
             last_size: [0, 0],
+            settings: RenderSettings::default(),
         };
         me.load_assets();
         me
@@ -738,6 +1044,7 @@ impl SceneRenderer {
             h: want_h,
             cam: cam_key(cam),
             sig: scene_sig(scene),
+            settings: self.settings.key(),
         };
         if self.cached_key.as_ref() != Some(&key) {
             self.render_cache(ctx, scene, cam, want_w, want_h);
@@ -1121,8 +1428,8 @@ impl SceneRenderer {
         }        // 按 bbox 最小 y 排序：扫描带可以提前 break（小优化，不改变结果）。
         ptris.sort_by_key(|p| p.bbox[1]);
 
-        // 3) 多线程按扫描带光栅化。
-        let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+        // 3) 多线程按扫描带光栅化（线性 HDR RGB f32，每像素 3 个通道）。
+        let mut hdr = vec![0.0f32; (w as usize) * (h as usize) * 3];
         let mut depth = vec![0.0f32; (w as usize) * (h as usize)];
         let n_threads = std::thread::available_parallelism()
             .map(|n| n.get())
@@ -1139,13 +1446,15 @@ impl SceneRenderer {
             texs: &tex_list,
         };
         std::thread::scope(|scope| {
-            let color_chunks = rgba.chunks_mut(band_rows * (w as usize) * 4);
+            let color_chunks = hdr.chunks_mut(band_rows * (w as usize) * 3);
             let depth_chunks = depth.chunks_mut(band_rows * (w as usize));
             for (bi, (cb, db)) in color_chunks.zip(depth_chunks).enumerate() {
                 let y0 = bi * band_rows;
                 scope.spawn(move || ctx.raster_band(y0, cb, db));
             }
         });
+        // 4) 后处理：曝光 → 泛光 → 暗角 → 色调映射 → sRGB8（v0.80.0）。
+        let rgba = post_process(&hdr, &depth, w, h, &self.settings);
 
         (rgba, ptris.len() as u32)
     }
@@ -1207,7 +1516,7 @@ struct RasterCtx<'a> {
 }
 
 impl RasterCtx<'_> {
-    fn raster_band(&self, y0: usize, color_band: &mut [u8], depth_band: &mut [f32]) {
+    fn raster_band(&self, y0: usize, color_band: &mut [f32], depth_band: &mut [f32]) {
         let w = self.w;
         let rows = depth_band.len() / w as usize;
         let y_start = y0 as i32;
@@ -1230,7 +1539,7 @@ impl RasterCtx<'_> {
                 let fy = py as f32 + 0.5;
                 let row = (py - y_start) as usize;
                 let drow = &mut depth_band[row * w as usize..(row + 1) * w as usize];
-                let crow = &mut color_band[row * w as usize * 4..(row + 1) * w as usize * 4];
+                let crow = &mut color_band[row * w as usize * 3..(row + 1) * w as usize * 3];
                 let fx0 = t.bbox[0] as f32 + 0.5;
                 for px in t.bbox[0]..=t.bbox[2] {
                     let fx = px as f32 + 0.5;
@@ -1257,11 +1566,10 @@ impl RasterCtx<'_> {
                     let n = [att[2], att[3], att[4]];
                     let pos = [att[5], att[6], att[7]];
                     let col = shade(mat, tex, uv, n, pos, self.eye);
-                    let o = px as usize * 4;
-                    crow[o] = lin_to_srgb8(col[0]);
-                    crow[o + 1] = lin_to_srgb8(col[1]);
-                    crow[o + 2] = lin_to_srgb8(col[2]);
-                    crow[o + 3] = 255;
+                    let o = px as usize * 3;
+                    crow[o] = col[0].clamp(0.0, 64.0);
+                    crow[o + 1] = col[1].clamp(0.0, 64.0);
+                    crow[o + 2] = col[2].clamp(0.0, 64.0);
                 }
             }
         }
@@ -1413,4 +1721,70 @@ mod tests {
             .unwrap();
         assert_ne!(scene_sig(k.doc.scene()), s0);
     }
+    #[test]
+    fn s83_postprocess_exposure_tonemap_bloom_bg_and_vignette() {
+        let (w, h) = (32u32, 24u32);
+        let n = (w * h) as usize;
+        // 中央 10x10 几何块（线性 HDR 0.4 / 0.3 / 0.2），其余透明。
+        let mut hdr = vec![0.0f32; n * 3];
+        let mut depth = vec![0.0f32; n];
+        for y in 7..17 {
+            for x in 11..21 {
+                let i = (y * w + x) as usize;
+                depth[i] = 1.0;
+                hdr[i * 3] = 0.4;
+                hdr[i * 3 + 1] = 0.3;
+                hdr[i * 3 + 2] = 0.2;
+            }
+        }
+        let center = ((12 * w + 16) * 4) as usize;
+        let corner = 0usize;
+        // 干净预设：不 tonemap、无泛光 / 暗角；几何不透明、背景透明
+        let clean = RenderSettings::preset(3);
+        let img = post_process(&hdr, &depth, w, h, &clean);
+        assert_eq!(img.len(), n * 4);
+        assert_eq!(img[center + 3], 255);
+        assert_eq!(img[corner + 3], 0, "透明背景 alpha 必须保持 0");
+        // 曝光翻倍 → 绿色通道明显变亮
+        let mut bright = clean;
+        bright.exposure = 2.0;
+        let img_b = post_process(&hdr, &depth, w, h, &bright);
+        assert!(img_b[center + 1] > img[center + 1] + 20);
+        // 色调映射：高光 3.0 线性经 ACES 压到 <1.0 → 比直接截断到 255 暗
+        let mut hdr_hi = hdr.clone();
+        let ci = (12 * w + 16) as usize * 3;
+        hdr_hi[ci + 1] = 1.2;
+        let mut tm = clean;
+        tm.tonemap = true;
+        let img_c = post_process(&hdr_hi, &depth, w, h, &clean);
+        let img_t = post_process(&hdr_hi, &depth, w, h, &tm);
+        assert_eq!(img_c[center + 1], 255, "不 tonemap 时 1.2 直接截断到 255");
+        assert!(img_t[center + 1] < 250 && img_t[center + 1] > 180);
+        // 泛光：打开背景后，几何块边缘外侧背景被泛光提亮
+        let bg_clean = RenderSettings { bg: 2, ..clean };
+        let bg_bloom = RenderSettings {
+            bg: 2,
+            bloom: 1.5,
+            bloom_threshold: 0.15,
+            ..clean
+        };
+        let a = post_process(&hdr, &depth, w, h, &bg_clean);
+        let b = post_process(&hdr, &depth, w, h, &bg_bloom);
+        let beside = ((12 * w + 22) * 4) as usize; // 几何块右侧 2px 的背景像素
+        assert_eq!(a[beside + 3], 255, "不透明背景 alpha = 255");
+        let sa: u32 = a[beside..beside + 3].iter().map(|v| *v as u32).sum();
+        let sb: u32 = b[beside..beside + 3].iter().map(|v| *v as u32).sum();
+        assert!(sb > sa + 8, "泛光应外溢到相邻背景像素：{sa} -> {sb}");
+        // 暗角：四角背景比中央背景暗
+        let vig = RenderSettings {
+            bg: 2,
+            vignette: 0.8,
+            ..clean
+        };
+        let v = post_process(&hdr, &depth, w, h, &vig);
+        assert!((v[corner] as u32) < (v[center] as u32));
+        // 尺寸不匹配返回空
+        assert!(post_process(&hdr[..3], &depth, w, h, &clean).is_empty());
+    }
+
 }

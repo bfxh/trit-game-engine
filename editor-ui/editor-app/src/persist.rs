@@ -738,6 +738,8 @@ pub struct UiSettings {
     pub last_project: String,
     /// v0.78.0：Blender 风格右栏页签状态 + 底部自定义页（随 ui.toml 落盘）。
     pub inspector: ui_kit::inspector::InspectorState,
+    /// v0.80.0：场景视口渲染后处理（曝光 / 色调映射 / 泛光 / 暗角 / 背景）。
+    pub render: crate::render3d::RenderSettings,
 }
 
 impl Default for UiSettings {
@@ -775,6 +777,7 @@ impl Default for UiSettings {
             anim_cam_dist: crate::anim::CAM_DEFAULT.dist,
             last_project: String::new(),
             inspector: ui_kit::inspector::InspectorState::default(),
+            render: crate::render3d::RenderSettings::default(),
         }
     }
 }
@@ -818,6 +821,11 @@ impl UiSettings {
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
             inspector: app.inspector.clone(),
+            render: app
+                .kernel
+                .as_ref()
+                .map(|k| k.renderer.settings)
+                .unwrap_or_default(),
         }
     }
 
@@ -863,6 +871,9 @@ impl UiSettings {
         app.anim.cam.clamp(); // 非有限值 / 越界在这里兜底回默认
         app.inspector = self.inspector.clone();
         app.inspector.last_sel = [usize::MAX; 3];
+        if let Some(k) = app.kernel.as_mut() {
+            k.renderer.settings = self.render.sanitized();
+        }
 
         let last = self.last_project.trim();
         app.project_file = if last.is_empty() {
@@ -1142,4 +1153,22 @@ mod tests {
         bad.apply_to(&mut c);
         assert_eq!(c.vfx.lib_sort, 2, "非法排序值夹紧到最大值");
     }
+    #[test]
+    fn s83_render_settings_roundtrip_and_old_toml_defaults() {
+        use crate::render3d::RenderSettings;
+        let mut st = UiSettings::default();
+        st.render = RenderSettings::preset(1); // 电影
+        let text = toml::to_string(&st).unwrap();
+        let back: UiSettings = toml::from_str(&text).unwrap();
+        assert_eq!(back.render, st.render);
+        // 旧版 ui.toml 没有 [render]：缺字段回默认（色调映射开、透明背景）
+        let old = text
+            .lines()
+            .filter(|l| !l.starts_with("exposure") && !l.starts_with("tonemap") && !l.starts_with("bloom") && !l.starts_with("vignette") && !l.starts_with("bg"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let parsed: UiSettings = toml::from_str(&old).unwrap();
+        assert_eq!(parsed.render, RenderSettings::default());
+    }
+
 }

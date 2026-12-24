@@ -1,4 +1,16 @@
 # 更新日志
+# 更新日志
+
+## v0.80.0 — 2026-12-24
+
+### 第 83 轮：渲染后处理管线 · 右栏「渲染」页
+- **线性 HDR 光栅化 + 后处理管线**（`editor-app/src/render3d.rs`）：软件光栅化不再直接写 sRGB8，改为每像素在线性 HDR f32 缓冲（`w*h*3`，按行带并行）里着色，再由 `post_process(hdr, depth, w, h, settings)` 统一出图：曝光 → 泛光（只取几何像素中线性亮度超过阈值的部分，1/4 分辨率降采样 + 水平/垂直各两次盒式模糊 + 双线性叠加）→ 暗角（平方径向衰减）→ ACES 风格色调映射（可关，关时直接截断到 1）→ sRGB8。
+- **`RenderSettings`**：`exposure`(0.25–4.0，默认 1.0)、`tonemap`(默认开)、`bloom`(0–2，默认 0.30)、`bloom_threshold`(0.2–4，默认 1.0)、`vignette`(0–1，默认 0.20)、`bg`(0 透明 / 1 暮色 / 2 夜空)；`sanitized()` 把 NaN / 越界夹回合法范围，`key()` 生成缓存指纹；4 个预设「默认 / 电影 / 明亮 / 干净」，背景「透明 / 暮色 / 夜空」为纵向渐变（不透明时 alpha=255；透明时背景 alpha 保持 0 透出视口网格）。
+- **渲染缓存**：`RenderKey` 加入 `settings: [u32; 6]`，改曝光 / 泛光 / 背景 / 预设会立即触发重渲；`SceneRenderer.settings` 为当前设置。
+- **场景右栏第 5 个内置页「渲染」**：`SCENE_TABS` 扩为 物体属性 / 引擎约束 / 地图生成 / 素材库 / 渲染（`Icon::Sliders`）；`insp_pages::draw_render_page(ui, theme, &mut RenderSettings) -> bool`：预设 chip、曝光 / 暗角、色调映射 开/关、泛光强度 / 阈值、背景三选一、「恢复默认」+ 说明；`kernel_scene.rs` 三处右栏 `Builtin(4)` 直接编辑 `k.renderer.settings`，旧 demo `scene.rs` 走 `draw_render_page_temp`（egui 临时数据）。
+- **设置落盘**：`UiSettings` 增加 `render: RenderSettings`，随 `ui.toml` 保存 / 恢复；旧版 `ui.toml` 缺 `[render]` 自动回默认（色调映射开、透明背景）；读取时 `sanitized()`。
+- **验收**：`cargo test -p editor-core -p ui-kit -p editor-app --offline`：editor-core **47 passed**、ui-kit **3 passed**、editor-app **168 passed / 0 failed / 1 ignored**；`cargo check -p editor-app --tests --offline` 0 warning。新增单测：`render3d::tests::s83_postprocess_exposure_tonemap_bloom_bg_and_vignette`、`insp_pages::tests::s83_render_settings_presets_and_sanitize`、`persist::tests::s83_render_settings_roundtrip_and_old_toml_defaults`。实拍 `shots/s83-01-scene-render.png`（渲染页默认参数 + 透明背景）、`s83-02-render-cinematic.png`（点「电影」预设后曝光 1.12 / 暗角 0.42 / 泛光 0.85 / 暮色渐变背景）。
+- **边界**：仍是 CPU 软件光栅化，本轮加的是屏幕空间后处理（无阴影 / SSAO / 全局光照 / IBL）；泛光只从带深度的几何像素取亮部；缩略图共用 `SceneRenderer.settings`（测试里用默认值）。
 
 ## v0.79.0 — 2026-12-24
 
