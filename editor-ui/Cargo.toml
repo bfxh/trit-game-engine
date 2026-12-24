@@ -3,7 +3,7 @@ members = ["ui-kit", "editor-core", "editor-app", "gallery"]
 resolver = "2"
 
 [workspace.package]
-version = "0.74.1"
+version = "0.74.2"
 edition = "2021"
 
 [workspace.dependencies]

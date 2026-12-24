@@ -4584,3 +4584,38 @@ ender.asset / prefab.source / prefab.base / name / transform → 外观资源 / 
 | `editor-ui/Cargo.toml` / `VERSION` / `CHANGELOG.md` / 根 `README.md` | 版本 0.74.1 与说明 |
 | `editor-ui/shots/s76-*.png`、`shots/README.md` | 11 张真机验收截图与说明 |
 | `C:\Users\lbx13\Desktop\引擎编辑器.exe`、`dist\TRIT-Editor-0.74.1-*` | v0.74.1 桌面 exe、ZIP、Setup |
+
+## §76 v0.74.2：第 77 轮审计——导出干净帧 + 内容拆分缩略图精确高亮
+
+> 目标：在 v0.74.1 后继续沿主界面内容拆分主链路做审计，重点查导出画面污染与右栏状态显示是否和实际裁切一致。
+
+### ① 发现并修复的两个真问题
+
+1. **导出的 GIF / PNG / 视频帧里烙进了顶部 Toast**：导出是整窗截图裁视口，导出进行中顶部居中的 Toast（如「开始导出：共 29 帧（24 fps）」）会被一起截进每一帧；抽帧可见半透明黑底提示悬在火焰上方。
+   - 修复：`app.rs` 新增 `toast_suppressed_by_export(workspace, exporting)`；`Workspace::Vfx` 且 `vfx.exporting()` 为真时不绘制 Toast（进度与结果由导出面板显示），其他工作区与导出结束后的提示不受影响；新增单测 `toast_hidden_only_while_vfx_exporting`。
+2. **右栏内容拆分小图与真实保留区不一致**：`crop_mini_map` 原来按 2×2 象限整格点亮，连续对半切到 `左25–50%` 时仍把整个左上格点亮，与旁边的精确区间文字矛盾。
+   - 修复：新增 `crop_keep_rect(inner, uv)` 把真实 UV 矩形映射到小图内；保留 2×2 细线参考格，叠加精确保留矩形（四分之一呈一条窄竖条）；提示与文案由「高亮格」改为「高亮区域」；新增单测 `s77_crop_keep_rect_tracks_exact_uv_box`（整张 / 左 25–50% / 左上四分之一 / NaN clamp）。
+
+### ② 真机回归（release exe，隔离 `EDITOR_DATA_DIR`，1440×900，6 张 `shots/s77-*.png`）
+
+- **导出干净帧**：同一火焰裁左半 + 导出 GIF（821×544 · 29 帧 · 24 fps · 6550.8 KB），修复前抽帧带 Toast，修复后抽帧只有合成画面；导出期间界面不再绘制 Toast，完成后导出面板正常显示路径与大小。
+- **右栏小图**：连续切到 `左25–50%` 后展开「位置与大小」，小图高亮为窄竖条，文案「当前保留：左25–50%（高亮区域）」；顶栏 chip / 时间线角标 / 摘要同步。
+- **撤销 / 重做**：Ctrl+Z → Toast「已撤销：内容拆分」、顶栏回「整张」、火焰恢复整张；Ctrl+Shift+Z → Toast「已重做：内容拆分」、顶栏回「左半」。
+- **边界回归**：裁切后切到雷电自动重置「整张」；整套裁切再拆 8 层每层继承 `裁·左半`；单选图层与多选 2 段均可裁切并显示 `裁·左半`；保存重启后裁切保留；着色器「相位护盾」内容拆分生效；隔离组件后切到雷电无过滤残留；裁切后落在裁切区的右键菜单只剩「内容拆分 · 火焰」5 项。
+
+### ③ 测试 / 版本 / 打包
+
+- `cargo test -p editor-app --offline`：**151 passed / 0 failed / 1 ignored**（新增 `toast_hidden_only_while_vfx_exporting`、`s77_crop_keep_rect_tracks_exact_uv_box`）。
+- `cargo check -p editor-app --tests --offline`：0 warning。
+- workspace 版本升至 **0.74.2**（`editor-ui/Cargo.toml`、`Cargo.lock`、`VERSION`、窗口标题）；`scripts/update-desktop.ps1` 重出桌面 `引擎编辑器.exe`；`scripts/package-editor.ps1 -SkipBuild` 重出 `dist/TRIT-Editor-0.74.2-windows-x64.zip` 与 `dist/TRIT-Editor-0.74.2-Setup.exe`。
+- 能力边界不变：**特效贴图文件级替换（给单个组件换另一张 PNG 贴图）尚未实现**，当前材质调整仍为 UV 裁切 + 主色 / 饱和度 / 色相 / 冷暖 / 混合模式 / 高光参数。
+
+### ④ 改动文件
+
+| 文件 | 改动 |
+|---|---|
+| `editor-app/src/app.rs` | `toast_suppressed_by_export`、导出中隐藏 Toast、单测 |
+| `editor-app/src/vfx.rs` | `crop_keep_rect`、`crop_mini_map` 精确矩形高亮、文案「高亮区域」、单测 |
+| `editor-ui/Cargo.toml` / `Cargo.lock` / `VERSION` / `CHANGELOG.md` / 根 `README.md` | 版本 0.74.2 与说明 |
+| `editor-ui/shots/s77-*.png`、`shots/README.md` | 6 张审计截图与说明 |
+| `C:\Users\lbx13\Desktop\引擎编辑器.exe`、`dist\TRIT-Editor-0.74.2-*` | v0.74.2 桌面 exe、ZIP、Setup |

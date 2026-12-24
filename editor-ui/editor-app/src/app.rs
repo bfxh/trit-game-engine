@@ -811,6 +811,11 @@ impl EditorApp {
     }
 
     fn toast_layer(&mut self, ctx: &egui::Context, theme: &Theme) {
+        // 第 77 轮：导出是整窗截图裁视口，顶部居中的 Toast 会被截进 GIF / PNG / 视频帧——
+        // 导出进行中不画 Toast（进度与提示由导出面板自己显示）。
+        if toast_suppressed_by_export(self.workspace, self.vfx.exporting()) {
+            return;
+        }
         let Some(t) = &self.toast else { return };
         // 进场 140ms ease-out、退场 200ms；上滑 8px
         let age = (t.total - t.ttl).max(0.0) as f32;
@@ -1138,6 +1143,12 @@ impl eframe::App for EditorApp {
         self.toast_layer(ctx, &theme);
     }
 }
+
+/// 第 77 轮：特效导出进行中隐藏 Toast，避免顶部居中的导出提示被截进导出的 GIF / PNG / 视频帧。
+fn toast_suppressed_by_export(workspace: Workspace, exporting: bool) -> bool {
+    matches!(workspace, Workspace::Vfx) && exporting
+}
+
 // ══════════════════════════════════════════════════════════════════
 // 桌面快捷 exe：把当前运行的程序复制到桌面「引擎编辑器.exe」
 // ══════════════════════════════════════════════════════════════════
@@ -1182,6 +1193,16 @@ pub fn copy_exe_to_desktop(exe: &std::path::Path, desk: &std::path::Path) -> Res
 #[cfg(test)]
 mod desktop_tests {
     use super::*;
+
+    #[test]
+    fn toast_hidden_only_while_vfx_exporting() {
+        // 导出帧 = 整窗截图裁视口：导出期间必须不画 Toast（否则「开始导出…」会烙进 GIF/视频）
+        assert!(toast_suppressed_by_export(Workspace::Vfx, true));
+        assert!(!toast_suppressed_by_export(Workspace::Vfx, false));
+        // 场景 / 动画工作区不受影响
+        assert!(!toast_suppressed_by_export(Workspace::Scene, true));
+        assert!(!toast_suppressed_by_export(Workspace::Anim, true));
+    }
 
     #[test]
     fn copy_exe_to_desktop_copies_overwrites_and_skips_self() {

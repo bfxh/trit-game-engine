@@ -5,8 +5,8 @@ TRIT 游戏引擎与编辑器工作区（仓库：[`bfxh/trit-game-engine`](http
 - **编辑器本体**：`editor-ui/`（独立 Cargo 工作区，Rust + egui / eframe），当前主产品。
 - **可玩游戏窗口**：`trit-window/`，保留 Crystal Run 垂直切片、权威多人联机与资产作者工具。
 - **资产烘焙**：`trit-cook-lssmj/`，产出运行时 cooked 资产。
-- **桌面可执行文件**：`C:\Users\lbx13\Desktop\引擎编辑器.exe`（v0.74.1；可用 `更新桌面编辑器.cmd` 一键重建并更新）。
-- **当前版本**：`v0.74.1`（见 [`VERSION`](VERSION) 与 [`CHANGELOG.md`](CHANGELOG.md)）。
+- **桌面可执行文件**：`C:\Users\lbx13\Desktop\引擎编辑器.exe`（v0.74.2；可用 `更新桌面编辑器.cmd` 一键重建并更新）。
+- **当前版本**：`v0.74.2`（见 [`VERSION`](VERSION) 与 [`CHANGELOG.md`](CHANGELOG.md)）。
 
 ## 目录结构
 
@@ -19,9 +19,9 @@ TRIT 游戏引擎与编辑器工作区（仓库：[`bfxh/trit-game-engine`](http
 │  ├─ editor-core/            无 UI 纯数据层：工程文档、动画、骨架、glTF
 │  ├─ ui-kit/                 主题 / 液态玻璃 / 控件 / 动效设计系统
 │  ├─ gallery/                UI 展览馆
-│  ├─ shots/                  当前验收截图（v0.74 回归/导出 §74 与 §73 着色器）；shots/archive/ 为历史轮次截图
+│  ├─ shots/                  当前验收截图（v0.74.2 审计 s77、v0.74.1 回归 s76、v0.74.0 s74）；shots/archive/ 为历史轮次截图
 │  ├─ scripts/                实拍脚本（shot-editor.ps1 等）
-│  └─ README.md               完整开发记录（最新 §73：25 套实时 GLSL 着色器特效；§74 见 CHANGELOG）
+│  └─ README.md               完整开发记录（最新 §76：v0.74.2 审计；§75：v0.74.1 内容拆分）
 ├─ trit-window/               游戏窗口 / 联机 / 资产工具（旧 Studio 界面已迁出并归档）
 ├─ trit-cook-lssmj/           资产烘焙工具与导入器
 ├─ assets/                    运行期内容：场景、模型、动画、插件、预制体、视频等
@@ -71,6 +71,7 @@ cargo run -p trit-window
 - **视频导出（v0.74.0）**：特效导出面板支持 GIF / PNG 序列帧 / **MP4（H.264）** / **WebM（VP9）**；分辨率预设（视口原尺寸 / 1080p / 720p / 竖屏 1080×1920 / 方形 1080×1080）、帧率 12/24/30 fps、码率 4/8/16/30 Mbps，FFmpeg 自动检测或手填路径；取消会中止管道并清理半成品。
 - **性能实测（v0.74.0）**：release 版特效库解析 58.6 ms（2,529 套库内特效 / 2,014 纹理 / 4,455 组件），编辑器总启动 326.0 ms；空闲 WorkingSet 166.6 MB、界面 128 MB · FPS 60；滚轮 120 格保持 60 FPS。详见 [`docs/PERF-v0.74.0.md`](docs/PERF-v0.74.0.md)。
 - **内容拆分深水区（v0.74.1）**：材质可按左/右/上/下半反复对半切（四分之一显示 `左25–50%`，不再误报「左半」），顶栏下拉 / 视口右键 / 右栏「位置与大小」三条入口都能切与还原；拆出组件后可「只保留此组件」，隐藏后顶部常驻「显示全部组件」chip、右键首项、Esc 三种恢复方式；「导入模型…」可把舞台建模换成自定义 `.glb/.obj` 并持久化。
+- **第 77 轮审计（v0.74.2）**：导出 GIF / PNG / 视频帧不再烙进顶部 Toast（导出期间隐藏 Toast，进度由导出面板显示）；右栏内容拆分小图按真实 UV 矩形精确高亮（四分之一显示窄竖条，不再是整格），文案改为「高亮区域」；撤销/重做、拆层继承、多选、着色器、持久化与裁切区右键菜单回归通过。
 
 更多功能与逐轮记录见 [`editor-ui/README.md`](editor-ui/README.md) 与 [`CHANGELOG.md`](CHANGELOG.md)。
 
@@ -81,11 +82,11 @@ cargo run -p trit-window
 pwsh -File scripts\update-desktop.ps1
 # 或直接双击项目根的 更新桌面编辑器.cmd
 
-# 生成完整发布包：dist\TRIT-Editor-0.74.1-windows-x64\ + ZIP + 单文件 Setup.exe（内置 FFmpeg）
+# 生成完整发布包：dist\TRIT-Editor-0.74.2-windows-x64\ + ZIP + 单文件 Setup.exe（内置 FFmpeg）
 pwsh -File scripts\package-editor.ps1
 ```
 
-- 单文件 `dist\TRIT-Editor-0.74.1-Setup.exe`：双击安装到 `%LOCALAPPDATA%\Programs\TRIT Editor`，创建桌面与开始菜单快捷方式，附带卸载脚本；安装后首次启动自动找到 `tools\ffmpeg.exe`。
+- 单文件 `dist\TRIT-Editor-0.74.2-Setup.exe`：双击安装到 `%LOCALAPPDATA%\Programs\TRIT Editor`，创建桌面与开始菜单快捷方式，附带卸载脚本；安装后首次启动自动找到 `tools\ffmpeg.exe`。
 - 也可解压 ZIP 后双击 `安装引擎编辑器.cmd`，或直接运行 `引擎编辑器.exe`。
 - 脚本在资源管理器双击启动（无终端环境变量）时会自动补齐本机 `D:\cargo-home` / `E:\cargo-target\trit-editor-ui` / 工具链默认值。
 
@@ -94,7 +95,7 @@ pwsh -File scripts\package-editor.ps1
 ```powershell
 cd editor-ui
 cargo check -p editor-app --tests --offline   # 0 warning
-cargo test  -p editor-app --offline           # 149 passed / 1 ignored（v0.74.1 基线）
+cargo test  -p editor-app --offline           # 151 passed / 1 ignored（v0.74.2 基线）
 cargo build -p editor-app --release --offline
 ```
 
@@ -102,9 +103,9 @@ cargo build -p editor-app --release --offline
 
 ## 文档
 
-- [`editor-ui/README.md`](editor-ui/README.md)：编辑器完整开发记录（§1–§75）。
-- [`CHANGELOG.md`](CHANGELOG.md)：版本更新日志（当前 v0.74.1：内容拆分深水区实测与修复；v0.74.0：视频导出 / 真机回归 / 打包发布 / 性能实测）。
+- [`editor-ui/README.md`](editor-ui/README.md)：编辑器完整开发记录（§1–§76）。
+- [`CHANGELOG.md`](CHANGELOG.md)：版本更新日志（当前 v0.74.2：第 77 轮审计；v0.74.1：内容拆分深水区；v0.74.0：视频导出 / 真机回归 / 打包发布 / 性能实测）。
 - [`docs/PERF-v0.74.0.md`](docs/PERF-v0.74.0.md)：v0.74.0 性能与体积实测报告。
-- [`editor-ui/shots/`](editor-ui/shots)：当前验收截图（`s76-*.png` 11 张 + `s74-*.png` 14 张 + `s73-*.png` 7 张）；历史截图在 `editor-ui/shots/archive/`。
+- [`editor-ui/shots/`](editor-ui/shots)：当前验收截图（`s77-*.png` 6 张 + `s76-*.png` 11 张 + `s74-*.png` 14 张 + `s73-*.png` 7 张）；历史截图在 `editor-ui/shots/archive/`。
 - [`docs/LEGACY-trit-window.md`](docs/LEGACY-trit-window.md)：旧版可玩窗口 / 旧 Studio / 联机与资产链路说明（历史）。
 - [`docs/GUI_LIQUID_GLASS_PLAN.md`](docs/GUI_LIQUID_GLASS_PLAN.md)：旧 Liquid Glass 计划与校正记录（历史）。

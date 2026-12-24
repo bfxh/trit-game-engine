@@ -5615,35 +5615,46 @@ const HI_SWATCHES: [(&str, [u8; 3]); 8] = [
     ("紫", [200, 140, 255]),
 ];
 
-/// 第 70 轮 · 内容拆分 2×2 状态图：高亮当前保留下来的象限（UV 左上为 0,0）。
+/// 第 77 轮 · 内容拆分精确缩略图：在 `inner` 里按 UV 矩形算出保留区（UV 左上为 0,0）。
+/// 之前按 2×2 象限整格高亮，切成左 25–50% 时仍把整个左上格点亮，和文字标签对不上；
+/// 现在底图保留 2×2 参考格，高亮叠加真实保留矩形（四分之一会显示成一条窄竖条）。
+fn crop_keep_rect(inner: Rect, uv: [f32;4]) -> Rect {
+    let c = crate::vfx_render::clamp_uv_crop(uv);
+    Rect::from_min_max(
+        egui::pos2(inner.left() + inner.width() * c[0], inner.top() + inner.height() * c[1]),
+        egui::pos2(inner.left() + inner.width() * c[2], inner.top() + inner.height() * c[3]),
+    )
+}
+
+/// 第 70 轮 · 内容拆分 2×2 状态图：2×2 参考格上精确高亮当前保留区域（UV 左上为 0,0）。
 fn crop_mini_map(ui: &mut Ui, theme: &Theme, uv: Option<[f32;4]>) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), Sense::hover());
     let p = ui.painter_at(rect);
-    let cur = uv.unwrap_or(crate::vfx_render::UV_CROP_FULL);
+    let cur = crate::vfx_render::clamp_uv_crop(uv.unwrap_or(crate::vfx_render::UV_CROP_FULL));
     let inner = rect.shrink(2.0);
-    let gap = 1.5;
-    let hw = (inner.width() - gap) * 0.5;
-    let hh = (inner.height() - gap) * 0.5;
-    for qy in 0..2 {
-        for qx in 0..2 {
-            let cx0 = inner.left() + qx as f32 * (hw + gap);
-            let cy0 = inner.top() + qy as f32 * (hh + gap);
-            let cell = Rect::from_min_size(egui::pos2(cx0, cy0), egui::vec2(hw, hh));
-            let ux0 = qx as f32 * 0.5;
-            let uy0 = qy as f32 * 0.5;
-            let ov_w = ((ux0 + 0.5).min(cur[2]) - ux0.max(cur[0])).max(0.0);
-            let ov_h = ((uy0 + 0.5).min(cur[3]) - uy0.max(cur[1])).max(0.0);
-            let keep = ov_w > 0.08 && ov_h > 0.08;
-            p.rect_filled(
-                cell,
-                CornerRadius::same(2),
-                if keep {
-                    Colors::alpha(theme.colors.accent, 170)
-                } else {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 12)
-                },
-            );
-        }
+    p.rect_filled(
+        inner,
+        CornerRadius::same(2),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 12),
+    );
+    // 2×2 参考格（不切开保留区，只用细线标出四个象限）
+    let mid = inner.center();
+    let grid = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 34));
+    p.line_segment([egui::pos2(mid.x, inner.top()), egui::pos2(mid.x, inner.bottom())], grid);
+    p.line_segment([egui::pos2(inner.left(), mid.y), egui::pos2(inner.right(), mid.y)], grid);
+    let keep = crop_keep_rect(inner, cur);
+    if keep.width() > 0.4 && keep.height() > 0.4 {
+        p.rect_filled(
+            keep,
+            CornerRadius::same(1),
+            Colors::alpha(theme.colors.accent, 190),
+        );
+        p.rect_stroke(
+            keep,
+            CornerRadius::same(1),
+            Stroke::new(1.0_f32, Colors::alpha(theme.colors.accent, 245)),
+            StrokeKind::Inside,
+        );
     }
     p.rect_stroke(
         rect,
@@ -5652,7 +5663,7 @@ fn crop_mini_map(ui: &mut Ui, theme: &Theme, uv: Option<[f32;4]>) -> egui::Respo
         StrokeKind::Inside,
     );
     let label = VfxState::crop_label(cur);
-    resp.on_hover_text(format!("材质保留区域：{}（高亮格 = 保留）", label))
+    resp.on_hover_text(format!("材质保留区域：{}（高亮区域 = 保留）", label))
 }
 
 fn color_swatch(ui: &mut Ui, theme: &Theme, rgb: [u8; 3], selected: bool, tip: &str) -> egui::Response {
@@ -9319,7 +9330,7 @@ impl EditorApp {
                                             ui.label(w::body_small(
                                                 theme,
                                                 if cropped {
-                                                    format!("当前保留：{}（高亮格）", crop_lbl)
+                                                    format!("当前保留：{}（高亮区域）", crop_lbl)
                                                 } else {
                                                     "当前：整张（未裁切）".to_string()
                                                 },
@@ -16254,6 +16265,23 @@ effects = ["snow.effect"]
         assert_eq!(STAGE_NAMES[3], "空舞台");
         assert_eq!(STAGE_NAMES[4], "自定义");
         assert_eq!(STAGE_NAMES[5], "半透明");
+    }
+
+    #[test]
+    fn s77_crop_keep_rect_tracks_exact_uv_box() {
+        // 右栏内容拆分小图：高亮区必须按真实 UV 矩形画，四分之一不能再整格点亮
+        let inner = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 50.0));
+        let full = crop_keep_rect(inner, crate::vfx_render::UV_CROP_FULL);
+        assert_eq!((full.left(), full.top(), full.right(), full.bottom()), (0.0, 0.0, 100.0, 50.0));
+        let quarter = crop_keep_rect(inner, [0.25, 0.0, 0.5, 1.0]);
+        assert!((quarter.left() - 25.0).abs() < 1e-4, "{quarter:?}");
+        assert!((quarter.right() - 50.0).abs() < 1e-4, "{quarter:?}");
+        assert!((quarter.top() - 0.0).abs() < 1e-4 && (quarter.bottom() - 50.0).abs() < 1e-4);
+        let tl = crop_keep_rect(inner, [0.0, 0.0, 0.5, 0.5]);
+        assert!((tl.right() - 50.0).abs() < 1e-4 && (tl.bottom() - 25.0).abs() < 1e-4);
+        // 非法输入走 clamp，和渲染层一致
+        let bad = crop_keep_rect(inner, [f32::NAN, 0.0, 1.0, 1.0]);
+        assert_eq!((bad.left(), bad.right()), (0.0, 100.0));
     }
 
     #[test]
