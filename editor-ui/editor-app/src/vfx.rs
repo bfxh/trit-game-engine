@@ -2057,9 +2057,14 @@ impl VfxState {
             return Err("已经切到最小块（不足 3%），不能再切；可点「还原整张」".into());
         }
         self.commit_undo(Some(before));
+        let now = self
+            .selected_uv_crop()
+            .map(Self::crop_label)
+            .unwrap_or_else(|| "整张".to_string());
         Ok(format!(
-            "内容拆分 · {}（{} 个组件）· 右键可继续拆 / 还原整张",
+            "内容拆分 · {} → {}（{} 个组件）· 右键可继续拆 / 还原整张",
             mode.label(),
+            now,
             changed
         ))
     }
@@ -2133,20 +2138,37 @@ impl VfxState {
     }
 
     /// 第 70 轮：把 uv 裁切矩形说人话（左半 / 右半 / 上半 / 下半 / 左半·上半…）。
+    /// 第 76 轮：反复对半切后不再一律叫「左半」，改为精确区间（如 左25–50%），
+    /// 避免切成 1/4 后标签还显示「左半」误导用户。
     pub fn crop_label(uv: [f32; 4]) -> String {
         if crate::vfx_render::uv_crop_is_full(uv) {
             return "整张".to_string();
         }
-        let w = (uv[2] - uv[0]).max(0.0);
-        let h = (uv[3] - uv[1]).max(0.0);
-        let cx = (uv[0] + uv[2]) * 0.5;
-        let cy = (uv[1] + uv[3]) * 0.5;
-        let mut parts: Vec<&str> = Vec::new();
-        if w < 0.985 {
-            parts.push(if cx < 0.5 { "左半" } else { "右半" });
+        let axis = |lo: f32, hi: f32, neg: &str, pos: &str| -> Option<String> {
+            let size = (hi - lo).max(0.0);
+            if size >= 0.985 {
+                return None;
+            }
+            let c = (lo + hi) * 0.5;
+            if (size - 0.5).abs() < 0.02 && lo < 0.02 {
+                return Some(format!("{neg}半"));
+            }
+            if (size - 0.5).abs() < 0.02 && hi > 0.98 {
+                return Some(format!("{pos}半"));
+            }
+            let side = if c < 0.5 { neg } else { pos };
+            Some(format!(
+                "{side}{}–{}%",
+                (lo * 100.0).round() as i32,
+                (hi * 100.0).round() as i32
+            ))
+        };
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(s) = axis(uv[0], uv[2], "左", "右") {
+            parts.push(s);
         }
-        if h < 0.985 {
-            parts.push(if cy < 0.5 { "上半" } else { "下半" });
+        if let Some(s) = axis(uv[1], uv[3], "上", "下") {
+            parts.push(s);
         }
         if parts.is_empty() {
             "整张".to_string()
@@ -2159,6 +2181,12 @@ impl VfxState {
     pub fn viewport_menu_items(&self, clip: Option<usize>) -> Vec<crate::cmd::CtxItem> {
         use crate::cmd::{CtxItem, Exec};
         let mut items = Vec::new();
+        if self.has_layer_view_filter() {
+            items.push(CtxItem::new(
+                "显示全部组件（恢复隐藏的层）",
+                Exec::VfxShowAllComponents,
+            ));
+        }
         let cropped = self.selected_content_cropped();
         items.push(CtxItem::new("内容拆分 · 只留左半", Exec::VfxContentCrop(0)));
         items.push(CtxItem::new("内容拆分 · 只留右半", Exec::VfxContentCrop(1)));
@@ -4672,9 +4700,14 @@ impl VfxState {
         true
     }
 
+    /// 第 76 轮：当前是否有「隐藏 / 孤立层」过滤（决定顶部是否常驻显示全部入口）。
+    pub fn has_layer_view_filter(&self) -> bool {
+        self.isolate_layer.is_some() || !self.hidden_layers.is_empty()
+    }
+
     /// 第 56 轮：清掉隐藏 / 孤立，恢复整套特效显示；返回是否原本有过滤。
     pub fn clear_layer_view_filter(&mut self) -> bool {
-        let had = self.isolate_layer.is_some() || !self.hidden_layers.is_empty();
+        let had = self.has_layer_view_filter();
         self.isolate_layer = None;
         self.hidden_layers.clear();
         had
@@ -11408,6 +11441,7 @@ impl EditorApp {
                 let mut reset_view = false;
                 let mut open_model_dialog = false;
                 let mut content_menu_pos: Option<egui::Pos2> = None;
+                let mut restore_filter_clicked = false;
                 let content_cropped = self.vfx.selected_content_cropped();
                 let content_crop_lbl = self
                     .vfx
@@ -11468,6 +11502,13 @@ impl EditorApp {
                             {
                                 open_model_dialog = true;
                             }
+                            if self.vfx.has_layer_view_filter()
+                                && w::chip(ui, theme, "显示全部组件", true)
+                                    .on_hover_text("恢复被隐藏 / 只保留单个组件前的全部图层（也可以按 Esc）")
+                                    .clicked()
+                            {
+                                restore_filter_clicked = true;
+                            }
                             if w::chip(ui, theme, if self.vfx.layer_mode { "分层：开" } else { "分层：Alt" }, self.vfx.layer_mode)
                                 .on_hover_text(
                                     "主界面直接拆层：\n· 按住 Alt 或打开此开关：底部出现层名条\n· 悬停层名或层体：高亮那一层\n· 左键点层名 / 层体：选中并孤立该层\n· 右键点层名：隐藏 / 显示（按住右键滑过可批量隐藏）\n· 选中后底部出现「切开 (S) / 隐藏」；Esc 退出\n· 视角与主界面同一套：右键拖动旋转 · 中键/空格+左键拖动平移 · 滚轮缩放",
@@ -11510,6 +11551,9 @@ impl EditorApp {
                             }
                         });
                     });
+                }
+                if restore_filter_clicked && self.vfx.clear_layer_view_filter() {
+                    self.toast("已恢复显示全部组件");
                 }
                 if zoom_in {
                     self.vfx.cam.dist = (self.vfx.cam.dist * 0.85)
@@ -16172,6 +16216,12 @@ effects = ["snow.effect"]
         for c in st.clips.iter().filter(|c| c.kind == kind) {
             assert_eq!(c.params.uv_crop, [0.25, 0.0, 0.5, 1.0]);
         }
+        // 标签必须反映已切成四分之一，而不是还写「左半」
+        assert_eq!(VfxState::crop_label([0.5, 0.0, 1.0, 1.0]), "右半");
+        assert_eq!(VfxState::crop_label([0.0, 0.0, 0.5, 1.0]), "左半");
+        assert_eq!(VfxState::crop_label([0.25, 0.0, 0.5, 1.0]), "左25–50%");
+        assert_eq!(VfxState::crop_label([0.0, 0.5, 1.0, 1.0]), "下半");
+        assert_eq!(VfxState::crop_label([0.0, 0.0, 0.5, 0.5]), "左半·上半");
         // 还原整张
         let msg = st.restore_selected_content().unwrap();
         assert!(msg.contains("还原"), "{msg}");
@@ -16222,6 +16272,19 @@ effects = ["snow.effect"]
         let with_clip = st.viewport_menu_items(Some(0));
         assert!(with_clip.iter().any(|it| it.label.contains("只保留此组件")));
         assert!(with_clip.iter().any(|it| it.label.contains("在此处切开") || it.label.contains("在播放头分割")));
+        // 第 76 轮：隐藏 / 孤立后必须处处有「显示全部组件」入口（顶部常驻 + 视口右键首项）
+        assert!(!st.has_layer_view_filter());
+        let k0 = st.clips[0].kind;
+        let l0 = st.clips[0].layer;
+        st.isolate_layer_only(k0, l0);
+        assert!(st.has_layer_view_filter());
+        let filtered = st.viewport_menu_items(Some(0));
+        assert!(matches!(filtered[0].exec, crate::cmd::Exec::VfxShowAllComponents));
+        assert!(filtered[0].label.contains("显示全部组件"));
+        assert!(st.clear_layer_view_filter());
+        assert!(!st.has_layer_view_filter());
+        let after = st.viewport_menu_items(Some(0));
+        assert!(!after.iter().any(|it| it.label.contains("显示全部组件")));
         // 反复切到不足 3% 后拒绝继续并提示还原
         for _ in 0..12 {
             let _ = st.crop_selected_content(CropMode::KeepLeft);

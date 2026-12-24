@@ -1190,6 +1190,8 @@ pub enum Exec {
     VfxContentRestore,
     /// 第 67 轮 · 只保留该组件层（隐藏同特效其他层）
     VfxClipOnly(usize, usize),
+    /// 第 76 轮 · 恢复被隐藏 / 孤立的全部组件
+    VfxShowAllComponents,
 }
 
 pub fn run_exec(app: &mut EditorApp, ex: Exec) {
@@ -1438,7 +1440,15 @@ pub fn run_exec(app: &mut EditorApp, ex: Exec) {
         Exec::VfxClipOnly(k, l) => {
             // 只保留该组件层：先把同特效其他层全部设为隐藏，再确保这一层显示
             let _ = app.vfx.isolate_layer_only(k, l);
-            app.toast("只保留此组件 · 其他层已隐藏（点「显示全部」恢复）");
+            app.toast("只保留此组件 · 其他层已隐藏（点顶部「显示全部组件」或按 Esc 恢复）");
+        }
+        Exec::VfxShowAllComponents => {
+            let had = app.vfx.clear_layer_view_filter();
+            app.toast(if had {
+                "已恢复显示全部组件"
+            } else {
+                "当前已是全部显示"
+            });
         }
     }
 }

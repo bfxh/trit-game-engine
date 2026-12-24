@@ -5,8 +5,8 @@ TRIT 游戏引擎与编辑器工作区（仓库：[`bfxh/trit-game-engine`](http
 - **编辑器本体**：`editor-ui/`（独立 Cargo 工作区，Rust + egui / eframe），当前主产品。
 - **可玩游戏窗口**：`trit-window/`，保留 Crystal Run 垂直切片、权威多人联机与资产作者工具。
 - **资产烘焙**：`trit-cook-lssmj/`，产出运行时 cooked 资产。
-- **桌面可执行文件**：`C:\Users\lbx13\Desktop\引擎编辑器.exe`（v0.74.0；可用 `更新桌面编辑器.cmd` 一键重建并更新）。
-- **当前版本**：`v0.74.0`（见 [`VERSION`](VERSION) 与 [`CHANGELOG.md`](CHANGELOG.md)）。
+- **桌面可执行文件**：`C:\Users\lbx13\Desktop\引擎编辑器.exe`（v0.74.1；可用 `更新桌面编辑器.cmd` 一键重建并更新）。
+- **当前版本**：`v0.74.1`（见 [`VERSION`](VERSION) 与 [`CHANGELOG.md`](CHANGELOG.md)）。
 
 ## 目录结构
 
@@ -70,6 +70,7 @@ cargo run -p trit-window
 - **动画 / 剪辑工作区**：多轨道时间线、关键帧与曲线、片段拆分 / 裁剪 / 淡入淡出 / 变速 / 倒放 / 导出（PNG 序列帧 + GIF）、3D 骨架与 glTF 导入导出；视觉特效与动画仍走 `editor-core` 原型数据为主。
 - **视频导出（v0.74.0）**：特效导出面板支持 GIF / PNG 序列帧 / **MP4（H.264）** / **WebM（VP9）**；分辨率预设（视口原尺寸 / 1080p / 720p / 竖屏 1080×1920 / 方形 1080×1080）、帧率 12/24/30 fps、码率 4/8/16/30 Mbps，FFmpeg 自动检测或手填路径；取消会中止管道并清理半成品。
 - **性能实测（v0.74.0）**：release 版特效库解析 58.6 ms（2,529 套库内特效 / 2,014 纹理 / 4,455 组件），编辑器总启动 326.0 ms；空闲 WorkingSet 166.6 MB、界面 128 MB · FPS 60；滚轮 120 格保持 60 FPS。详见 [`docs/PERF-v0.74.0.md`](docs/PERF-v0.74.0.md)。
+- **内容拆分深水区（v0.74.1）**：材质可按左/右/上/下半反复对半切（四分之一显示 `左25–50%`，不再误报「左半」），顶栏下拉 / 视口右键 / 右栏「位置与大小」三条入口都能切与还原；拆出组件后可「只保留此组件」，隐藏后顶部常驻「显示全部组件」chip、右键首项、Esc 三种恢复方式；「导入模型…」可把舞台建模换成自定义 `.glb/.obj` 并持久化。
 
 更多功能与逐轮记录见 [`editor-ui/README.md`](editor-ui/README.md) 与 [`CHANGELOG.md`](CHANGELOG.md)。
 
@@ -80,11 +81,11 @@ cargo run -p trit-window
 pwsh -File scripts\update-desktop.ps1
 # 或直接双击项目根的 更新桌面编辑器.cmd
 
-# 生成完整发布包：dist\TRIT-Editor-0.74.0-windows-x64\ + ZIP + 单文件 Setup.exe（内置 FFmpeg）
+# 生成完整发布包：dist\TRIT-Editor-0.74.1-windows-x64\ + ZIP + 单文件 Setup.exe（内置 FFmpeg）
 pwsh -File scripts\package-editor.ps1
 ```
 
-- 单文件 `dist\TRIT-Editor-0.74.0-Setup.exe`：双击安装到 `%LOCALAPPDATA%\Programs\TRIT Editor`，创建桌面与开始菜单快捷方式，附带卸载脚本；安装后首次启动自动找到 `tools\ffmpeg.exe`。
+- 单文件 `dist\TRIT-Editor-0.74.1-Setup.exe`：双击安装到 `%LOCALAPPDATA%\Programs\TRIT Editor`，创建桌面与开始菜单快捷方式，附带卸载脚本；安装后首次启动自动找到 `tools\ffmpeg.exe`。
 - 也可解压 ZIP 后双击 `安装引擎编辑器.cmd`，或直接运行 `引擎编辑器.exe`。
 - 脚本在资源管理器双击启动（无终端环境变量）时会自动补齐本机 `D:\cargo-home` / `E:\cargo-target\trit-editor-ui` / 工具链默认值。
 
@@ -93,7 +94,7 @@ pwsh -File scripts\package-editor.ps1
 ```powershell
 cd editor-ui
 cargo check -p editor-app --tests --offline   # 0 warning
-cargo test  -p editor-app --offline           # 149 passed / 1 ignored（v0.74.0 基线）
+cargo test  -p editor-app --offline           # 149 passed / 1 ignored（v0.74.1 基线）
 cargo build -p editor-app --release --offline
 ```
 
@@ -101,9 +102,9 @@ cargo build -p editor-app --release --offline
 
 ## 文档
 
-- [`editor-ui/README.md`](editor-ui/README.md)：编辑器完整开发记录（§1–§73）。
-- [`CHANGELOG.md`](CHANGELOG.md)：版本更新日志（当前 v0.74.0：视频导出 / 真机回归 / 打包发布 / 性能实测）。
+- [`editor-ui/README.md`](editor-ui/README.md)：编辑器完整开发记录（§1–§75）。
+- [`CHANGELOG.md`](CHANGELOG.md)：版本更新日志（当前 v0.74.1：内容拆分深水区实测与修复；v0.74.0：视频导出 / 真机回归 / 打包发布 / 性能实测）。
 - [`docs/PERF-v0.74.0.md`](docs/PERF-v0.74.0.md)：v0.74.0 性能与体积实测报告。
-- [`editor-ui/shots/`](editor-ui/shots)：当前验收截图（`s74-*.png` 14 张 + `s73-*.png` 7 张）；历史截图在 `editor-ui/shots/archive/`。
+- [`editor-ui/shots/`](editor-ui/shots)：当前验收截图（`s76-*.png` 11 张 + `s74-*.png` 14 张 + `s73-*.png` 7 张）；历史截图在 `editor-ui/shots/archive/`。
 - [`docs/LEGACY-trit-window.md`](docs/LEGACY-trit-window.md)：旧版可玩窗口 / 旧 Studio / 联机与资产链路说明（历史）。
 - [`docs/GUI_LIQUID_GLASS_PLAN.md`](docs/GUI_LIQUID_GLASS_PLAN.md)：旧 Liquid Glass 计划与校正记录（历史）。

@@ -4549,3 +4549,38 @@ ender.asset / prefab.source / prefab.base / name / transform → 外观资源 / 
 | `editor-ui/shots/s74-*.png`、`shots/README.md` | 14 张真机验收截图与说明 |
 | `docs/PERF-v0.74.0.md` | 性能与体积实测报告 |
 | `C:\Users\lbx13\Desktop\引擎编辑器.exe` | 更新为 v0.74.0（更新脚本见根 README） |
+
+## §75 v0.74.1：内容拆分深水区实测与补齐
+
+> 目标：把「特效材质切一半 / 只保留某个组件 / 换掉舞台建模」整套内容拆分流程在真机界面里实际走一遍，对照用户要求「内容拆分不是视频剪辑拆分，核心是内容拆分；材质可以切一半，或者我只要某个东西，只想把建模换掉」，发现问题就修。
+
+### ① 实测发现的两个真问题（已修）
+
+1. **只保留单个组件后，找不到恢复入口**：隔离组件后 Toast 写「点『显示全部』恢复」，但「显示全部」只在 `layer_mode` 开（点顶栏「分层：Alt」或按住 Alt）时才绘制，普通状态下用户根本看不到这个按钮。
+   - 修复：`VfxState` 新增 `has_layer_view_filter()`；只要存在隐藏 / 孤立层，视口顶部工具条常驻橙色 **「显示全部组件」chip**（`显示全部组件` 按钮点击即 `clear_layer_view_filter()`）；视口右键菜单首项同步增加 **「显示全部组件（恢复隐藏的层）」**（新 `Exec::VfxShowAllComponents`）；Toast 改为「点顶部『显示全部组件」或按 Esc 恢复」。Esc 仍走原有退出分层路径。
+2. **反复对半切后标签误导**：左半 → 右半（实际 `uv_crop=[0.25,0,0.5,1]`，只剩 25%–50%）时，顶栏 chip / 时间线角标 / 右栏摘要仍一律显示「左半」。
+   - 修复：`crop_label` 对非半块改为精确区间：`左25–50%` / `右50–75%` / `左0–25%`，横竖都切时用 `·` 连接（如 `左半·上半`）；`crop_selected_content` 的 Toast 也带上结果标签（「只留右半 → 左25–50%」）。
+
+### ② 真机全链路复核（release exe，隔离 `EDITOR_DATA_DIR`，1440×900，11 张 `shots/s76-*.png`）
+
+- **内容拆分四向 + 连续切**：视口右键火焰 → 菜单「内容拆分 · 只留左半」生效；再在菜单里点「只留右半」得到四分之一块，顶栏 `内容拆分：左25–50% ▼`、Toast `只留右半 → 左25–50%`、撤销步数 2。
+- **三条入口都能还原**：顶栏下拉「还原整张材质」→ Toast「已还原整张材质（1 个组件）」；视口右键菜单同样可还原；右栏「位置与大小 → 内容拆分」区域有 2×2 保留区小图（高亮格）+「当前保留：左25–50%」+ 四向按钮 + 橙色「还原整张」按钮，点击恢复整张。
+- **只保留某个组件**：右键菜单「拆分为 8 个独立图层」后选中一层（如烟柱），右键菜单出现「只保留此组件（隐藏同特效其他层）」；隔离后仅该层可见，顶部出现橙色「显示全部组件」chip。恢复三条路均实测通过：顶部 chip → Toast「已恢复显示全部组件」；视口右键首项 → 同上；Esc → Toast「已退出分层 · 显示全部组件」。
+- **换舞台建模**：顶栏「导入模型…」→ 粘贴 `actor_casual_cc0.glb` 路径 →「加载并预览」，Toast「已换模型：actor_casual_cc0.glb（11660 顶点 / 5776 三角形）· 舞台已切到自定义」；重开进程（同一数据目录）模型仍保留；切到魔法阵特效可见自定义人物站在法阵中央；舞台下拉 6 项（灰模人偶 / 球体 / 平面 / 空舞台 / 自定义 / 半透明）可随时切回。
+- **能力边界**：本轮补齐的是「材质 UV 裁切（含反复对半与还原）」「只保留某组件」「替换舞台建模」；**特效贴图文件级替换（给单个组件换另一张 PNG 贴图）尚未实现**，当前材质调整仍为 UV 裁切 + 主色 / 饱和度 / 色相 / 冷暖 / 混合模式 / 高光参数。后续若要做「换贴图…」，需要给 `VfxParams` 增加 per-clip 贴图覆盖并接入渲染与落盘。
+
+### ③ 测试 / 版本 / 打包
+
+- `cargo test -p editor-app --offline`：**149 passed / 0 failed / 1 ignored**（`s67_viewport_menu_has_content_split_and_keep_only` 增加：隐藏 / 孤立时视口菜单首项必须是 `VfxShowAllComponents`、clear 后消失；`s67_content_crop_halves_material_restores_and_persists` 增加 `左半 / 右半 / 左25–50% / 下半 / 左半·上半` 标签断言）。
+- `cargo check -p editor-app --tests --offline`：0 warning。注：本机链接带完整调试信息的测试二进制时曾遇 `rustc-LLVM out of memory` / `ld returned 8`，设置 `CARGO_PROFILE_TEST_DEBUG=0` 后正常链接运行。
+- workspace 版本升至 **0.74.1**（`editor-ui/Cargo.toml`、`VERSION`、窗口标题）；`scripts/update-desktop.ps1` 重出桌面 `引擎编辑器.exe`；`scripts/package-editor.ps1 -SkipBuild` 重出 `dist/TRIT-Editor-0.74.1-windows-x64.zip` 与 `dist/TRIT-Editor-0.74.1-Setup.exe`。
+
+### ④ 改动文件
+
+| 文件 | 改动 |
+|---|---|
+| `editor-app/src/vfx.rs` | `has_layer_view_filter`、顶栏「显示全部组件」chip、右键菜单首项、`crop_label` 精确区间、Toast 带结果标签、单测断言 |
+| `editor-app/src/cmd.rs` | `Exec::VfxShowAllComponents` 与处理、隔离 Toast 文案 |
+| `editor-ui/Cargo.toml` / `VERSION` / `CHANGELOG.md` / 根 `README.md` | 版本 0.74.1 与说明 |
+| `editor-ui/shots/s76-*.png`、`shots/README.md` | 11 张真机验收截图与说明 |
+| `C:\Users\lbx13\Desktop\引擎编辑器.exe`、`dist\TRIT-Editor-0.74.1-*` | v0.74.1 桌面 exe、ZIP、Setup |
