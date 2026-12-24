@@ -663,6 +663,21 @@ pub struct RenderSettings {
     pub raytrace: bool,
     /// 光追反射强度（0..=1.0，默认 0.85）。
     pub rt_strength: f32,
+    /// 天气预设（v0.94.0，0 晴 / 1 阴 / 2 雾 / 3 雨 / 4 雪 / 5 暴风雪；0 = 关，画面逐字节不变）。
+    pub weather: u8,
+    /// 天气强度（0.05..=1.5，默认 1.0）：降水 / 云量 / 雾的倍率。
+    pub weather_intensity: f32,
+    /// 基础风速（0..=30 m/s，默认 2.0）：叠正弦 + 1/f 阵风后驱动粒子 / 吹雪 / 雪堆。
+    pub weather_wind: f32,
+    /// 近地面气温（°C，−40..=40，默认 18.0）：≤ −0.5°C 雪 / −0.5..1.5°C 雨夹雪 / ≥ 1.5°C 雨。
+    pub weather_temp_c: f32,
+    /// 地表积雪（0..=1，默认 0.0）：24×24 积雪层质量来源；气温 > 0°C 自动融雪。
+    pub weather_snow_cover: f32,
+    /// 天气动画（默认开）：非晴预设下按 30 fps 重渲粒子 / 阵风 / 云层。
+    pub weather_anim: bool,
+    /// 天气时间相位（秒；不落盘，仅运行时 / 确定性测试用）。
+    #[serde(skip)]
+    pub weather_time: f32,
 }
 
 impl Default for RenderSettings {
@@ -699,6 +714,13 @@ impl Default for RenderSettings {
             godray_strength: 0.55,
             raytrace: false,
             rt_strength: 0.85,
+            weather: 0,
+            weather_intensity: 1.0,
+            weather_wind: 2.0,
+            weather_temp_c: 18.0,
+            weather_snow_cover: 0.0,
+            weather_anim: true,
+            weather_time: 0.0,
         }
     }
 }
@@ -742,12 +764,23 @@ impl RenderSettings {
         self.render_scale = f(self.render_scale, 0.5, 1.0, 1.0);
         self.godray_strength = f(self.godray_strength, 0.0, 1.0, 0.55);
         self.rt_strength = f(self.rt_strength, 0.0, 1.0, 0.85);
+        self.weather = self.weather.min(crate::weather::PRESET_LABELS.len() as u8 - 1);
+        self.weather_intensity = f(self.weather_intensity, 0.05, 1.5, 1.0);
+        self.weather_wind = f(self.weather_wind, 0.0, 30.0, 2.0);
+        self.weather_temp_c = f(self.weather_temp_c, -40.0, 40.0, 18.0);
+        self.weather_snow_cover = f(self.weather_snow_cover, 0.0, 1.0, 0.0);
+        self.weather_time = if self.weather_time.is_finite() {
+            self.weather_time.clamp(0.0, 86_400.0)
+        } else {
+            0.0
+        };
         self.hdri = self.hdri.trim().chars().take(512).collect();
         self
     }
 
     /// 进缓存键用的整数指纹（f32 用位模式，+0.0 归一）。
-    pub fn key(&self) -> [u32; 31] {
+    /// v0.94.0：31 → 38 槽，追加天气 7 项（预设 / 强度 / 风 / 气温 / 积雪 / 动画 / 30 fps 时间相位）。
+    pub fn key(&self) -> [u32; 38] {
         let s = self.clone().sanitized();
         let bits = |v: f32| if v == 0.0 { 0 } else { v.to_bits() };
         let hdri_key = if s.hdri.is_empty() {
@@ -756,6 +789,11 @@ impl RenderSettings {
             let mut h = DefaultHasher::new();
             s.hdri.hash(&mut h);
             h.finish() as u32
+        };
+        let weather_time_q = if s.weather_anim && s.weather != 0 {
+            (s.weather_time * 30.0).floor() as u32
+        } else {
+            0
         };
         [
             bits(s.exposure),
@@ -789,6 +827,13 @@ impl RenderSettings {
             bits(s.godray_strength),
             s.raytrace as u32,
             bits(s.rt_strength),
+            s.weather as u32,
+            bits(s.weather_intensity),
+            bits(s.weather_wind),
+            bits(s.weather_temp_c),
+            bits(s.weather_snow_cover),
+            s.weather_anim as u32,
+            weather_time_q,
         ]
     }
 
@@ -829,6 +874,7 @@ impl RenderSettings {
                 godray_strength: 0.55,
                 raytrace: true,
                 rt_strength: 0.85,
+                ..Self::default()
             },
             2 => Self {
                 exposure: 1.45,
@@ -862,6 +908,7 @@ impl RenderSettings {
                 godray_strength: 0.45,
                 raytrace: false,
                 rt_strength: 0.75,
+                ..Self::default()
             },
             3 => Self {
                 exposure: 1.0,
@@ -895,6 +942,7 @@ impl RenderSettings {
                 godray_strength: 0.55,
                 raytrace: false,
                 rt_strength: 0.85,
+                ..Self::default()
             },
             _ => Self::default(),
         }
@@ -2561,8 +2609,8 @@ struct RenderKey {
     h: u32,
     cam: [u32; 6],
     sig: u64,
-    /// v0.80.0：渲染设置指纹（改曝光 / 泛光 / 背景 / 阴影 / SSAO / IBL / HDRI / SSR / 大气雾 / 反射探针 / 渲染缩放等要重渲）。
-    settings: [u32; 31],
+    /// v0.94.0：渲染设置指纹（追加天气预设 / 强度 / 风 / 气温 / 积雪 / 动画 / 30 fps 时间相位）。
+    settings: [u32; 38],
 }
 
 #[derive(Clone)]
@@ -3021,13 +3069,15 @@ pub struct SceneRenderer {
     probe_key: Option<[u32; 11]>,
     /// 反射探针状态（右栏「渲染」页显示）。
     pub probe_status: String,
-    /// v0.90.0：上次渲染各阶段耗时（ms）：[光栅, 阴影图, SSAO, SSR, 大气雾, 后处理]；
+    /// v0.90.0：上次渲染各阶段耗时（ms）：[光栅, 阴影图, SSAO, SSR, 大气雾, 后处理, 体积光, 光追, 天气]；
     /// `render_pixels_view` 拿的是 `&self`，所以用 `Cell` 写回；未启用 / 跳过的阶段记 0。
-    pub pass_ms: std::cell::Cell<[f32; 8]>,
+    pub pass_ms: std::cell::Cell<[f32; 9]>,
     /// v0.91.0：阴影图缓存（键 = 世界三角形顶点指纹；命中时阴影图阶段≈0 ms）。
     shadow_cache: std::cell::RefCell<Option<(u64, ShadowMap)>>,
     /// v0.93.0：光追 BVH 缓存（同指纹键；关光追时清空）。
     rt_cache: std::cell::RefCell<Option<(u64, RtBvh)>>,
+    /// v0.94.0：天气动画时钟（非晴 + 动画开时按 30 fps 重渲粒子 / 阵风 / 云层）。
+    weather_epoch: Instant,
 }
 
 impl SceneRenderer {
@@ -3051,9 +3101,10 @@ impl SceneRenderer {
             probe_map: None,
             probe_key: None,
             probe_status: "未启用反射探针（用 HDRI / 程序化环境）".to_owned(),
-            pass_ms: std::cell::Cell::new([0.0; 8]),
+            pass_ms: std::cell::Cell::new([0.0; 9]),
             shadow_cache: std::cell::RefCell::new(None),
             rt_cache: std::cell::RefCell::new(None),
+            weather_epoch: Instant::now(),
         };
         me.load_assets();
         me
@@ -3219,6 +3270,14 @@ impl SceneRenderer {
         prs.ssr = false;
         prs.raytrace = false;
         prs.rt_strength = 0.0;
+        // 反射探针不捕天气（云层 / 粒子 / 积雪会污染环境反射）。
+        prs.weather = 0;
+        prs.weather_intensity = 1.0;
+        prs.weather_wind = 0.0;
+        prs.weather_temp_c = 18.0;
+        prs.weather_snow_cover = 0.0;
+        prs.weather_anim = false;
+        prs.weather_time = 0.0;
         prs.fog = false;
         prs.bloom = 0.0;
         prs.vignette = 0.0;
@@ -3317,6 +3376,15 @@ impl SceneRenderer {
         }
         self.sync_env();
         self.sync_probe(scene);
+        // v0.94.0：天气动画——非晴且开动画时按 30 fps 推进时间相位并请求下一帧重绘；
+        // 晴 / 关动画时时间固定为 0，渲染缓存保持命中（不产生后台重绘）。
+        if self.settings.weather != 0 && self.settings.weather_anim {
+            let t = self.weather_epoch.elapsed().as_secs_f32();
+            self.settings.weather_time = (t * 30.0).floor() / 30.0;
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        } else {
+            self.settings.weather_time = 0.0;
+        }
         let ppp = ctx.pixels_per_point().max(0.5);
         let want_w = (rect.width() * ppp).round().clamp(200.0, 1120.0) as u32;
         let scale = want_w as f32 / (rect.width() * ppp).max(1.0);
@@ -3959,6 +4027,32 @@ impl SceneRenderer {
             apply_atmosphere_fog(&mut hdr, &depth, w, h, &rs, eye, right, up, fwd, env_active);
         }
         let ms_fog = t_fog.elapsed().as_secs_f32() * 1000.0;
+        // 3.7b) 天气（v0.94.0）：物理帧 → 云层 / 相态调色 / 迎雪面积雪 / 能见度雾化 + 3D 深度测试雨雪粒子。
+        // 缩略图（subset）不叠加天气；反射探针 / 默认晴帧 inactive 时整段跳过（逐字节不变）。
+        let t_weather = Instant::now();
+        let weather_frame = crate::weather::WeatherFrame::from_settings(&rs);
+        let mut weather_on = false;
+        if subset.is_none() && weather_frame.active() {
+            crate::weather_render::apply_weather(
+                &mut hdr,
+                &depth,
+                &normals,
+                w,
+                h,
+                eye,
+                right,
+                up,
+                fwd,
+                TAN_HALF_FOV,
+                &weather_frame,
+            );
+            weather_on = true;
+        }
+        let ms_weather = if weather_on {
+            t_weather.elapsed().as_secs_f32() * 1000.0
+        } else {
+            0.0
+        };
         // 3.8) 体积光（v0.92.0）：亮像素朝主光屏幕位置径向拖出光束，1/4 分辨率算完叠回 HDR。
         let t_rays = Instant::now();
         if rs.godrays && rs.godray_strength > 0.001 {
@@ -3970,9 +4064,9 @@ impl SceneRenderer {
         let t_post = Instant::now();
         let rgba = post_process_impl(&hdr, &depth, w, h, &self.settings, env_active.is_some());
         let ms_post = t_post.elapsed().as_secs_f32() * 1000.0;
-        // v0.90.0：分阶段耗时（光栅 / 阴影图 / SSAO / SSR / 大气雾 / 后处理）。
+        // v0.90.0：分阶段耗时（光栅 / 阴影图 / SSAO / SSR / 大气雾 / 后处理；v0.92 加体积光 / 光追；v0.94 加天气）。
         self.pass_ms.set([
-            ms_raster, ms_shadow, ms_ssao, ms_ssr, ms_fog, ms_post, ms_rays, ms_rt,
+            ms_raster, ms_shadow, ms_ssao, ms_ssr, ms_fog, ms_post, ms_rays, ms_rt, ms_weather,
         ]);
 
         (rgba, ptris.len() as u32)
@@ -5395,15 +5489,23 @@ mod tests {
         let _ = r.paint(&ctx, rect, k.doc.scene(), &k.cam);
         assert_eq!(r.last_size, [400, 300], "1.0 缩放按原生尺寸渲染");
         assert_eq!(r.tex_size, [400, 300]);
-        let full_ms = r.last_ms;
-        r.settings.render_scale = 0.5;
-        let _ = r.paint(&ctx, rect, k.doc.scene(), &k.cam);
+        // 全量测试并行跑时单次耗时会被调度抖动放大（400×300 只有几毫秒），
+        // 所以全/半分辨率各测 3 次取最小值再比较，避免偶发假失败。
+        let mut full_ms = f32::INFINITY;
+        let mut half_ms = f32::INFINITY;
+        for _ in 0..3 {
+            r.settings.render_scale = 1.0;
+            let _ = r.paint(&ctx, rect, k.doc.scene(), &k.cam);
+            full_ms = full_ms.min(r.last_ms);
+            r.settings.render_scale = 0.5;
+            let _ = r.paint(&ctx, rect, k.doc.scene(), &k.cam);
+            half_ms = half_ms.min(r.last_ms);
+        }
         assert_eq!(r.last_size, [200, 150], "0.5 缩放宽高各一半（HUD 尺寸同步）");
         assert_eq!(r.tex_size, [200, 150], "上传纹理也按缩放后尺寸");
         assert!(
-            r.last_ms < full_ms,
-            "0.5 缩放应比原生渲染快（full={full_ms:.2} ms, half={:.2} ms）",
-            r.last_ms
+            half_ms < full_ms,
+            "0.5 缩放应比原生渲染快（full={full_ms:.2} ms, half={half_ms:.2} ms）"
         );
         r.settings.render_scale = 0.75;
         let _ = r.paint(&ctx, rect, k.doc.scene(), &k.cam);
@@ -5642,6 +5744,151 @@ mod tests {
         let (c, _) = r.render_pixels(k.doc.scene(), &cam, 400, 280);
         assert_eq!(a, c, "关掉光追应逐字节回到 SSR 画面");
         assert!(r.rt_cache.borrow().is_none(), "关掉后应清空 BVH 缓存");
+    }
+
+    #[test]
+    fn s97_weather_presets_render_and_clear_is_bit_identical() {
+        let src = assets_dir().join("scenes/crystal_slice.scene");
+        let k = crate::kernel_scene::open_for_test(&src).expect("打开真实场景");
+        let cam = k.cam;
+        let mut r = SceneRenderer::new(Some(&assets_dir()));
+        // 电影预设（暮色背景 + ACES + 曝光 1.12），关掉会干扰天气判定的大气雾 / 体积光 / 反射通道。
+        r.settings = RenderSettings::preset(1);
+        r.settings.shadows = true;
+        r.settings.ssao = false;
+        r.settings.ssr = false;
+        r.settings.raytrace = false;
+        r.settings.fog = false;
+        r.settings.godrays = false;
+        r.settings.probe = false;
+        r.settings.weather_anim = false;
+        r.settings.weather_time = 0.0;
+        let _ = r.load_hdri("hdri/golden_hour.hdr").expect("加载示例 HDRI");
+        r.settings.hdri = "hdri/golden_hour.hdr".to_string();
+
+        let (clear_px, _) = r.render_pixels(k.doc.scene(), &cam, 400, 280);
+        assert!(
+            r.pass_ms.get()[8] < 0.05,
+            "晴（天气通道关）天气段耗应为 0，实际 {}",
+            r.pass_ms.get()[8]
+        );
+
+        // 暴风雪：画面必须大幅改写，天气段进入耗时，且同输入两次逐字节一致。
+        crate::weather::apply_preset(&mut r.settings, 5);
+        r.settings.weather_time = 0.0;
+        let (blizz, _) = r.render_pixels(k.doc.scene(), &cam, 400, 280);
+        let warm_ms = r.pass_ms.get()[8];
+        assert!(warm_ms > 0.0 && warm_ms < 10_000.0, "天气段应有时耗（{warm_ms} ms）");
+        let (blizz2, _) = r.render_pixels(k.doc.scene(), &cam, 400, 280);
+        assert_eq!(blizz, blizz2, "暴风雪同设置 / 同时间相位必须逐字节一致");
+        let mut changed = 0usize;
+        let mut lum_clear = 0.0f64;
+        let mut lum_blizz = 0.0f64;
+        for (x, y) in clear_px.chunks_exact(4).zip(blizz.chunks_exact(4)) {
+            lum_clear += (0.2126 * x[0] as f64 + 0.7152 * x[1] as f64 + 0.0722 * x[2] as f64) / 255.0;
+            lum_blizz += (0.2126 * y[0] as f64 + 0.7152 * y[1] as f64 + 0.0722 * y[2] as f64) / 255.0;
+            // 雪花清晰度低，按 RGB 曼哈顿差 > 12 计有效改动像素。
+            let d = (x[0] as i32 - y[0] as i32).abs()
+                + (x[1] as i32 - y[1] as i32).abs()
+                + (x[2] as i32 - y[2] as i32).abs();
+            if d > 12 {
+                changed += 1;
+            }
+        }
+        let n = (400 * 280) as f64;
+        let mean_clear = lum_clear / n;
+        let mean_blizz = lum_blizz / n;
+        assert!(changed > 15_000, "暴风雪应大幅改写画面（changed={changed}）");
+        assert!(
+            mean_blizz > mean_clear + 0.06,
+            "暴风雪白蒙应整体更亮（晴 {mean_clear:.3} → 暴风雪 {mean_blizz:.3}）"
+        );
+
+        // 时间相位变化：阵风 / 粒子位置变化 → 输出改变（动画帧）。
+        r.settings.weather_time = 1.0;
+        let (blizz_t1, _) = r.render_pixels(k.doc.scene(), &cam, 400, 280);
+        assert_ne!(blizz, blizz_t1, "天气时间推进应改变粒子 / 阵风画面");
+        let mut time_changed = 0usize;
+        for (x, y) in blizz.chunks_exact(4).zip(blizz_t1.chunks_exact(4)) {
+            if x[..3] != y[..3] {
+                time_changed += 1;
+            }
+        }
+        assert!(time_changed > 200, "时间推进应改动数百像素以上（实改 {time_changed}）");
+
+        // 降雪 vs 暴风雪：能见度更低、雪更密 → 画面差异明显；纯雪预设也能出雪景。
+        let mut snow = r.settings.clone();
+        crate::weather::apply_preset(&mut snow, 4);
+        snow.weather_time = 0.0;
+        let mut r_snow = SceneRenderer::new(Some(&assets_dir()));
+        r_snow.settings = snow.clone();
+        let _ = r_snow.load_hdri("hdri/golden_hour.hdr").expect("加载示例 HDRI");
+        r_snow.settings.hdri = "hdri/golden_hour.hdr".to_string();
+        let (snow_px, _) = r_snow.render_pixels(k.doc.scene(), &cam, 400, 280);
+        let mut snow_diff = 0usize;
+        for (x, y) in snow_px.chunks_exact(4).zip(blizz.chunks_exact(4)) {
+            let d = (x[0] as i32 - y[0] as i32).abs()
+                + (x[1] as i32 - y[1] as i32).abs()
+                + (x[2] as i32 - y[2] as i32).abs();
+            if d > 10 {
+                snow_diff += 1;
+            }
+        }
+        assert!(snow_diff > 5_000, "雪与暴风雪应有明显差异（{snow_diff}）");
+
+        // 地面积雪：同一雪景，积雪 0 → 1 应让下半屏（地面区域）更多像素变亮 / 改变。
+        snow.weather_snow_cover = 0.0;
+        r_snow.settings = snow.clone();
+        let (snow_bare, _) = r_snow.render_pixels(k.doc.scene(), &cam, 400, 280);
+        snow.weather_snow_cover = 1.0;
+        r_snow.settings = snow;
+        let (snow_cover_px, _) = r_snow.render_pixels(k.doc.scene(), &cam, 400, 280);
+        let mut ground_changed = 0usize;
+        let mut ground_lum_before = 0.0f64;
+        let mut ground_lum_after = 0.0f64;
+        for y in 0..280 {
+            for x in 0..400 {
+                let o = (y * 400 + x) * 4;
+                let a = &snow_bare[o..o + 3];
+                let b = &snow_cover_px[o..o + 3];
+                let la = 0.2126 * a[0] as f64 + 0.7152 * a[1] as f64 + 0.0722 * a[2] as f64;
+                let lb = 0.2126 * b[0] as f64 + 0.7152 * b[1] as f64 + 0.0722 * b[2] as f64;
+                if y > 140 {
+                    ground_lum_before += la;
+                    ground_lum_after += lb;
+                }
+                let d = (a[0] as i32 - b[0] as i32).abs()
+                    + (a[1] as i32 - b[1] as i32).abs()
+                    + (a[2] as i32 - b[2] as i32).abs();
+                if d > 8 {
+                    ground_changed += 1;
+                }
+            }
+        }
+        assert!(
+            ground_changed > 3_000,
+            "积雪覆盖应改写大量地面像素（changed={ground_changed}）"
+        );
+        assert!(
+            ground_lum_after > ground_lum_before + 400.0,
+            "地面积雪应让下半屏变亮（{ground_lum_before:.0} → {ground_lum_after:.0}）"
+        );
+
+        // 恢复晴 + 清积雪：必须逐字节回到无天气画面，缓存键 / 阶段耗时同步归零。
+        r.settings = RenderSettings::preset(1);
+        r.settings.shadows = true;
+        r.settings.ssao = false;
+        r.settings.ssr = false;
+        r.settings.raytrace = false;
+        r.settings.fog = false;
+        r.settings.godrays = false;
+        r.settings.probe = false;
+        r.settings.weather_anim = false;
+        r.settings.weather_time = 0.0;
+        r.settings.hdri = "hdri/golden_hour.hdr".to_string();
+        let (back, _) = r.render_pixels(k.doc.scene(), &cam, 400, 280);
+        assert_eq!(clear_px, back, "关天气后应逐字节回到无天气画面");
+        assert!(r.pass_ms.get()[8] < 0.05, "关天气后天气段耗应为 0");
     }
 
 }

@@ -25,6 +25,8 @@ mod vfx_render;
 mod vfx_export;
 mod tex_cache;
 mod viewport_nav;
+mod weather;
+mod weather_render;
 
 /// 动画 / 剪辑的数据模型第六轮搬进了 `editor-core`（纯数据、无 UI 依赖）；
 /// 这里 re-export 一下，`crate::anim::…` 的旧路径全部照旧能用。

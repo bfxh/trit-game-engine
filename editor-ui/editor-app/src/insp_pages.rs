@@ -698,7 +698,7 @@ pub fn draw_render_page(
     s: &mut RenderSettings,
     hdri_status: &str,
     probe_status: &str,
-    pass_ms: [f32; 8],
+    pass_ms: [f32; 9],
 ) -> bool {
     let before = s.clone().sanitized();
     page_scroll(ui, |ui| {
@@ -724,6 +724,57 @@ pub fn draw_render_page(
             });
         });
         ui.add_space(8.0);
+        card(ui, theme, "天气（物理驱动）", None, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                for (i, name) in crate::weather::PRESET_LABELS.iter().enumerate() {
+                    let cur = s.weather as usize == i;
+                    if w::chip(ui, theme, name, cur).clicked() {
+                        crate::weather::apply_preset(s, i);
+                    }
+                }
+            });
+            ui.label(w::dim(theme, crate::weather::preset_desc(s.weather as usize)));
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "强度", 60.0);
+                w::drag_value(ui, &mut s.weather_intensity, 0.05, 70.0);
+                ui.label(w::dim(theme, "0.05–1.5"));
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "气温", 60.0);
+                w::drag_value(ui, &mut s.weather_temp_c, 0.5, 70.0);
+                ui.label(w::dim(theme, "°C（0°C 切相态）"));
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "风速", 60.0);
+                w::drag_value(ui, &mut s.weather_wind, 0.2, 70.0);
+                ui.label(w::dim(theme, "m/s"));
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "积雪", 60.0);
+                w::drag_value(ui, &mut s.weather_snow_cover, 0.01, 70.0);
+                ui.label(w::dim(theme, "0–1"));
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "动画", 60.0);
+                if w::chip(ui, theme, "开", s.weather_anim).clicked() {
+                    s.weather_anim = true;
+                }
+                if w::chip(ui, theme, "关", !s.weather_anim).clicked() {
+                    s.weather_anim = false;
+                }
+                ui.label(w::dim(theme, "非晴预设 30 fps 重渲"));
+            });
+            let frame = crate::weather::WeatherFrame::from_settings(s);
+            let fcol = if frame.active() {
+                theme.colors.text_2
+            } else {
+                theme.colors.text_3
+            };
+            ui.label(RichText::new(crate::weather::readout_line(&frame)).size(11.0).color(fcol));
+            ui.label(w::dim(theme, "物理核心移植自本地天气线（BSHSQ-w11b）：Murphy & Koop 饱和压 + 湿空气焓 / 定压饱和平衡（0°C 切雨 / 雨夹雪 / 雪）、正弦 + 1/f 噪声阵风、24×24 积雪层（风吹沉积 + 35° 休止角松弛）。渲染：阴云 / 白蒙、迎雪面积雪、雨湿压暗、能见度雾化 + 深度测试雨雪粒子；默认晴关通道，逐字节不变。"));
+        });
+        ui.add_space(8.0);
         card(ui, theme, "性能", None, |ui| {
             ui.horizontal(|ui| {
                 w::prop_label(ui, theme, "渲染缩放", 60.0);
@@ -735,8 +786,8 @@ pub fn draw_render_page(
             ui.label(w::dim(
                 theme,
                 &format!(
-                    "上次渲染分阶段（合计 {:.1} ms，不含天空预填 / 场景准备；阴影图 0 = 命中缓存 / 未启用）：光栅 {:.1} · 阴影图 {:.1} · SSAO {:.1} · SSR {:.1} · 光追 {:.1} · 大气雾 {:.1} · 体积光 {:.1} · 后处理 {:.1} ms",
-                    sum, pass_ms[0], pass_ms[1], pass_ms[2], pass_ms[3], pass_ms[7], pass_ms[4], pass_ms[6], pass_ms[5]
+                    "上次渲染分阶段（合计 {:.1} ms，不含天空预填 / 场景准备；阴影图 0 = 命中缓存 / 未启用）：光栅 {:.1} · 阴影图 {:.1} · SSAO {:.1} · SSR {:.1} · 光追 {:.1} · 大气雾 {:.1} · 天气 {:.1} · 体积光 {:.1} · 后处理 {:.1} ms",
+                    sum, pass_ms[0], pass_ms[1], pass_ms[2], pass_ms[3], pass_ms[7], pass_ms[4], pass_ms[8], pass_ms[6], pass_ms[5]
                 ),
             ));
         });
@@ -1042,7 +1093,7 @@ pub fn draw_render_page_temp(ui: &mut Ui, theme: &Theme) {
         .ctx()
         .data(|d| d.get_temp::<RenderSettings>(id))
         .unwrap_or_default();
-    let _ = draw_render_page(ui, theme, &mut s, "", "", [0.0; 8]);
+    let _ = draw_render_page(ui, theme, &mut s, "", "", [0.0; 9]);
     ui.ctx().data_mut(|d| d.insert_temp(id, s));
 }
 
@@ -1375,6 +1426,13 @@ mod tests {
             godray_strength: f32::NAN,
             raytrace: true,
             rt_strength: f32::NAN,
+            weather: 99,
+            weather_intensity: f32::NAN,
+            weather_wind: f32::INFINITY,
+            weather_temp_c: f32::NAN,
+            weather_snow_cover: 9.0,
+            weather_anim: true,
+            weather_time: f32::NAN,
         }
         .sanitized();
         assert_eq!(bad.exposure, 1.0);
@@ -1402,6 +1460,15 @@ mod tests {
         assert!(!d.godrays, "默认不开体积光");
         assert_eq!(bad.rt_strength, 0.85, "光追强度 NaN 回默认 0.85");
         assert!(!d.raytrace, "默认不开光追");
+        // v0.94.0：天气字段夹紧 / 默认关
+        assert_eq!(bad.weather, 5, "天气预设越界夹到暴风雪索引 5");
+        assert_eq!(bad.weather_intensity, 1.0, "天气强度 NaN 回默认 1.0");
+        assert_eq!(bad.weather_wind, 2.0, "风速 +∞ 回默认 2.0 m/s");
+        assert_eq!(bad.weather_temp_c, 18.0, "气温 NaN 回默认 18°C");
+        assert_eq!(bad.weather_snow_cover, 1.0, "积雪越界夹到 1.0");
+        assert_eq!(bad.weather_time, 0.0, "天气时间 NaN 回 0");
+        assert_eq!(d.weather, 0, "默认晴（天气通道关）");
+        assert!(d.weather_anim, "默认开天气动画");
         assert!(!d.probe, "默认反射探针关");
         assert_eq!((d.probe_x, d.probe_y, d.probe_z), (0.0, 1600.0, 0.0), "探针默认位置 (0,1600,0)");
         assert!(!d.fog, "默认大气雾关");
@@ -1533,6 +1600,56 @@ mod tests {
         let mut rt_hi = d.clone();
         rt_hi.rt_strength = 9.0;
         assert_eq!(rt_hi.sanitized().rt_strength, 1.0);
+        // v0.94.0：天气预设 / 强度 / 风 / 气温 / 积雪 / 动画 / 30 fps 时间相位进缓存键
+        assert_eq!(crate::weather::PRESET_LABELS.len(), 6);
+        assert!(!RenderSettings::preset(1).weather_anim.eq(&false), "预设保留默认天气动画开");
+        assert_eq!(RenderSettings::preset(1).weather, 0, "电影预设默认天气晴（关）");
+        assert_eq!(RenderSettings::preset(2).weather, 0);
+        assert_eq!(RenderSettings::preset(3).weather, 0);
+        let mut w = d.clone();
+        crate::weather::apply_preset(&mut w, 5);
+        assert_eq!(w.weather, 5);
+        assert_ne!(w.key(), d.key(), "切到暴风雪应改变缓存键");
+        let mut wo = d.clone();
+        crate::weather::apply_preset(&mut wo, 1);
+        assert_ne!(wo.key(), d.key());
+        let mut wi = w.clone();
+        wi.weather_intensity = 0.6;
+        assert_ne!(wi.key(), w.key(), "天气强度应进缓存键");
+        let mut ww = w.clone();
+        ww.weather_wind = 12.0;
+        assert_ne!(ww.key(), w.key(), "风速应进缓存键");
+        let mut wt = w.clone();
+        wt.weather_temp_c = -2.0;
+        assert_ne!(wt.key(), w.key(), "气温应进缓存键");
+        let mut ws = w.clone();
+        ws.weather_snow_cover = 0.3;
+        assert_ne!(ws.key(), w.key(), "积雪应进缓存键");
+        // 动画开：时间以 30 fps 量化进键；动画关：时间不进键
+        let mut wa = w.clone();
+        wa.weather_anim = true;
+        wa.weather_time = 0.01;
+        let mut wb = w.clone();
+        wb.weather_anim = true;
+        wb.weather_time = 0.02;
+        assert_eq!(wa.key(), wb.key(), "同一 1/30 s 槽内时间不改变缓存键");
+        let mut wc = wb.clone();
+        wc.weather_time = 0.05;
+        assert_ne!(wc.key(), wb.key(), "跨 1/30 s 槽应改变缓存键");
+        let mut woff = w.clone();
+        woff.weather_anim = false;
+        woff.weather_time = 1.0;
+        let mut woff2 = w.clone();
+        woff2.weather_anim = false;
+        woff2.weather_time = 2.0;
+        assert_eq!(woff.key(), woff2.key(), "关动画时时间相位不进键");
+        assert_ne!(woff.key(), wc.key(), "动画开关本身进键");
+        // 预设默认值合理
+        let mut b = RenderSettings::default();
+        crate::weather::apply_preset(&mut b, 5);
+        assert!(b.weather_temp_c < -10.0 && b.weather_wind > 15.0 && b.weather_snow_cover > 0.9);
+        crate::weather::apply_preset(&mut b, 4);
+        assert!(b.weather_temp_c < 0.0 && b.weather_snow_cover > 0.3);
         let mut z = clean.clone();
         z.vignette = -0.0;
         assert_eq!(z.key(), clean.key());

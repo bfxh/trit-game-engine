@@ -1176,13 +1176,19 @@ mod tests {
         st.render.godray_strength = 0.8;
         st.render.raytrace = true;
         st.render.rt_strength = 0.65; // v0.92.0：体积光开关与强度随 ui.toml 落盘
+        st.render.weather = 5;
+        st.render.weather_intensity = 1.15;
+        st.render.weather_wind = 18.5;
+        st.render.weather_temp_c = -12.0;
+        st.render.weather_snow_cover = 0.8;
+        st.render.weather_anim = false; // v0.94.0：天气预设 / 强度 / 风 / 气温 / 积雪 / 动画随 ui.toml 落盘
         let text = toml::to_string(&st).unwrap();
         let back: UiSettings = toml::from_str(&text).unwrap();
         assert_eq!(back.render, st.render);
         // 旧版 ui.toml 没有 [render]：缺字段回默认（色调映射开、透明背景、无 HDRI）
         let old = text
             .lines()
-            .filter(|l| !l.starts_with("exposure") && !l.starts_with("tonemap") && !l.starts_with("bloom") && !l.starts_with("vignette") && !l.starts_with("bg") && !l.starts_with("shadow") && !l.starts_with("ssao") && !l.starts_with("ibl") && !l.starts_with("hdri") && !l.starts_with("ssr") && !l.starts_with("fog") && !l.starts_with("probe") && !l.starts_with("render_scale") && !l.starts_with("godrays") && !l.starts_with("godray") && !l.starts_with("raytrace") && !l.starts_with("rt_"))
+            .filter(|l| !l.starts_with("exposure") && !l.starts_with("tonemap") && !l.starts_with("bloom") && !l.starts_with("vignette") && !l.starts_with("bg") && !l.starts_with("shadow") && !l.starts_with("ssao") && !l.starts_with("ibl") && !l.starts_with("hdri") && !l.starts_with("ssr") && !l.starts_with("fog") && !l.starts_with("probe") && !l.starts_with("render_scale") && !l.starts_with("godrays") && !l.starts_with("godray") && !l.starts_with("raytrace") && !l.starts_with("rt_") && !l.starts_with("weather"))
             .collect::<Vec<_>>()
             .join("\n");
         let parsed: UiSettings = toml::from_str(&old).unwrap();
@@ -1206,6 +1212,16 @@ mod tests {
         assert_eq!(parsed.render.godray_strength, 0.55);
         assert!(!parsed.render.raytrace, "旧档缺 raytrace 应回默认关");
         assert_eq!(parsed.render.rt_strength, 0.85);
+        assert_eq!(parsed.render.weather, 0, "旧档缺 weather 应回默认晴（天气通道关）");
+        assert_eq!(parsed.render.weather_intensity, 1.0);
+        assert_eq!(parsed.render.weather_wind, 2.0);
+        assert_eq!(parsed.render.weather_temp_c, 18.0);
+        assert_eq!(parsed.render.weather_snow_cover, 0.0);
+        assert!(parsed.render.weather_anim, "旧档缺 weather_anim 应回默认开");
+        assert!(
+            !text.contains("weather_time"),
+            "天气时间相位是运行时状态，不应落盘（{text}）"
+        );
     }
 
 }
