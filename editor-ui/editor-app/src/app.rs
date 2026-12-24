@@ -667,6 +667,15 @@ impl EditorApp {
                         }
                     });
                 });
+
+                // ── 顶栏正中：版本号（00.075.0 格式，主/次版本补零对齐）──
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    center_version_text(env!("CARGO_PKG_VERSION")),
+                    FontId::new(11.0, FontFamily::Monospace),
+                    theme.colors.text_3,
+                );
             });
     }
 
@@ -1190,9 +1199,35 @@ pub fn copy_exe_to_desktop(exe: &std::path::Path, desk: &std::path::Path) -> Res
     ))
 }
 
+/// 顶栏正中的版本号文本：`0.75.0` → `00.075.0`（主版本补到 2 位、次版本补到 3 位，
+/// 修订号原样）；多出来的段（如 `-rc1` / 第四段）原样接在末尾，不丢信息。
+pub fn center_version_text(version: &str) -> String {
+    let core = version.split(['-', '+']).next().unwrap_or(version);
+    let mut parts = core.split('.');
+    let major = parts.next().unwrap_or("0");
+    let minor = parts.next().unwrap_or("0");
+    let rest: Vec<&str> = parts.collect();
+    let suffix = version.strip_prefix(core).unwrap_or("");
+    let mut s = format!("{:0>2}.{:0>3}", major, minor);
+    for p in rest {
+        s.push('.');
+        s.push_str(p);
+    }
+    s.push_str(suffix);
+    s
+}
+
 #[cfg(test)]
 mod desktop_tests {
     use super::*;
+
+    #[test]
+    fn center_version_text_zero_pads_major_and_minor() {
+        assert_eq!(center_version_text("0.75.0"), "00.075.0");
+        assert_eq!(center_version_text("0.76.1"), "00.076.1");
+        assert_eq!(center_version_text("1.2.3"), "01.002.3");
+        assert_eq!(center_version_text("0.75.0-rc1"), "00.075.0-rc1");
+    }
 
     #[test]
     fn toast_hidden_only_while_vfx_exporting() {
