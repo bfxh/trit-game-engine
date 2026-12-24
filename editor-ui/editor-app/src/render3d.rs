@@ -610,6 +610,8 @@ pub struct RenderSettings {
     pub shadows: bool,
     /// 阴影强度（0..=1.0，默认 0.78；只压主光直射，环境光 / 补光不受影响）。
     pub shadow_strength: f32,
+    /// 阴影柔和度（v0.83.0，0..=1.0，默认 0.55）：0 = 锐利 3×3 PCF；>0 = PCSS 接触硬化软阴影。
+    pub shadow_softness: f32,
     /// 屏幕空间环境光遮蔽 SSAO（v0.82.0，默认开：12 样本半球 + 3×3 模糊）。
     pub ssao: bool,
     /// SSAO 强度（0..=1.0，默认 0.65；按像素环境光权重暗化，自发光不受影响）。
@@ -627,6 +629,7 @@ impl Default for RenderSettings {
             bg: 0,
             shadows: true,
             shadow_strength: 0.78,
+            shadow_softness: 0.55,
             ssao: true,
             ssao_strength: 0.65,
         }
@@ -648,12 +651,13 @@ impl RenderSettings {
         self.vignette = f(self.vignette, 0.0, 1.0, 0.20);
         self.bg = self.bg.min(2);
         self.shadow_strength = f(self.shadow_strength, 0.0, 1.0, 0.78);
+        self.shadow_softness = f(self.shadow_softness, 0.0, 1.0, 0.55);
         self.ssao_strength = f(self.ssao_strength, 0.0, 1.0, 0.65);
         self
     }
 
     /// 进缓存键用的整数指纹（f32 用位模式，+0.0 归一）。
-    pub fn key(self) -> [u32; 10] {
+    pub fn key(self) -> [u32; 11] {
         let s = self.sanitized();
         let bits = |v: f32| if v == 0.0 { 0 } else { v.to_bits() };
         [
@@ -665,6 +669,7 @@ impl RenderSettings {
             s.bg as u32,
             s.shadows as u32,
             bits(s.shadow_strength),
+            bits(s.shadow_softness),
             s.ssao as u32,
             bits(s.ssao_strength),
         ]
@@ -684,6 +689,7 @@ impl RenderSettings {
                 bg: 1,
                 shadows: true,
                 shadow_strength: 0.90,
+                shadow_softness: 0.78,
                 ssao: true,
                 ssao_strength: 0.80,
             },
@@ -696,6 +702,7 @@ impl RenderSettings {
                 bg: 2,
                 shadows: true,
                 shadow_strength: 0.55,
+                shadow_softness: 0.45,
                 ssao: true,
                 ssao_strength: 0.45,
             },
@@ -708,6 +715,7 @@ impl RenderSettings {
                 bg: 0,
                 shadows: true,
                 shadow_strength: 0.78,
+                shadow_softness: 0.55,
                 ssao: true,
                 ssao_strength: 0.65,
             },
@@ -1106,7 +1114,7 @@ struct RenderKey {
     cam: [u32; 6],
     sig: u64,
     /// v0.80.0：渲染设置指纹（改曝光 / 泛光 / 背景 / 阴影 / SSAO 等要重渲）。
-    settings: [u32; 10],
+    settings: [u32; 11],
 }
 
 #[derive(Clone)]
@@ -1273,8 +1281,10 @@ impl ShadowMap {
         })
     }
 
-    /// 0 = 完全被挡、1 = 完全受光（3×3 PCF）。`n` 是像素法线，用于斜率 bias。
-    fn sample(&self, pos: [f32; 3], n: [f32; 3]) -> f32 {
+    /// 0 = 完全被挡、1 = 完全受光。`n` 是像素法线（斜率 bias）。
+    /// `softness <= 0` 走 v0.81 的 3×3 PCF；`> 0` 走 PCSS：16 样本遮挡搜索 + 自适应半径 PCF。
+    /// 遮挡物离受光点越近 penumbra 越小（接触处锐），越远越大（远处柔）。
+    fn sample(&self, pos: [f32; 3], n: [f32; 3], softness: f32) -> f32 {
         let pr = pos[0] * self.r[0] + pos[1] * self.r[1] + pos[2] * self.r[2];
         let pu = pos[0] * self.u[0] + pos[1] * self.u[1] + pos[2] * self.u[2];
         let pl = pos[0] * self.ld[0] + pos[1] * self.ld[1] + pos[2] * self.ld[2];
@@ -1290,20 +1300,73 @@ impl ShadowMap {
         let bias = texel * (1.25 + 1.8 * slope.min(4.0)) + self.half * 0.0004;
         let px = sx.floor() as i32;
         let py = sy.floor() as i32;
-        let mut lit = 0.0f32;
-        let mut cnt = 0.0f32;
-        for dy in -1..=1 {
-            let iy = (py + dy).clamp(0, self.res as i32 - 1) as usize;
-            for dx in -1..=1 {
-                let ix = (px + dx).clamp(0, self.res as i32 - 1) as usize;
-                let occ = self.depth[iy * self.res + ix];
-                if occ <= pl + bias {
-                    lit += 1.0;
+        let soft = softness.clamp(0.0, 1.0);
+        if soft <= 0.001 {
+            // v0.81：固定 3×3 PCF（柔和度 0 时保留原行为）。
+            let mut lit = 0.0f32;
+            let mut cnt = 0.0f32;
+            for dy in -1..=1 {
+                let iy = (py + dy).clamp(0, self.res as i32 - 1) as usize;
+                for dx in -1..=1 {
+                    let ix = (px + dx).clamp(0, self.res as i32 - 1) as usize;
+                    let occ = self.depth[iy * self.res + ix];
+                    if occ <= pl + bias {
+                        lit += 1.0;
+                    }
+                    cnt += 1.0;
                 }
+            }
+            return lit / cnt;
+        }
+        // 16 个 Vogel 盘采样点（半径 0..1），遮挡搜索与 PCF 复用。
+        const TAPS: [[f32; 2]; 16] = [
+            [0.1768, 0.0000], [-0.2258, 0.2068], [0.0346, -0.3938], [0.2846, 0.3712],
+            [-0.5222, -0.0924], [0.4947, -0.3147], [-0.1655, 0.6155], [-0.3156, -0.6076],
+            [0.6846, 0.2500], [-0.7123, 0.2940], [0.3434, -0.7337], [0.2537, 0.8089],
+            [-0.7647, -0.4432], [0.8971, -0.1972], [-0.5475, 0.7788], [-0.1265, -0.9761],
+        ];
+        let cx = px as f32 + 0.5;
+        let cy = py as f32 + 0.5;
+        // 1) 遮挡搜索：在接收点周围 search_r texel 内找比它更靠近光源的遮挡物，求平均遮挡深度。
+        let search_r = 3.0 + 4.0 * soft;
+        let mut sum = 0.0f32;
+        let mut cnt = 0.0f32;
+        for t in TAPS.iter() {
+            let ix = (cx + t[0] * search_r) as i32;
+            let iy = (cy + t[1] * search_r) as i32;
+            if ix < 0 || iy < 0 || ix >= self.res as i32 || iy >= self.res as i32 {
+                continue;
+            }
+            let occ = self.depth[iy as usize * self.res + ix as usize];
+            if occ.is_finite() && occ > pl + bias {
+                sum += occ;
                 cnt += 1.0;
             }
         }
-        lit / cnt
+        if cnt <= 0.0 {
+            return 1.0; // 附近没有遮挡物 → 全亮
+        }
+        let avg = sum / cnt;
+        let dist = (avg - pl).max(0.0);
+        if dist <= 1e-3 {
+            return 1.0;
+        }
+        // 2) penumbra 宽度：光源角半径（随柔和度 0.02..0.14 rad）× 遮挡距离 / texel 世界尺寸。
+        let ang = 0.02 + 0.12 * soft;
+        let pen_tex = dist * ang / texel;
+        let fr = pen_tex.clamp(0.75, 10.0);
+        let mut lit = 1.0f32; // 中心样本权重 1
+        let mut total = 1.0f32;
+        for t in TAPS.iter() {
+            let ix = (cx + t[0] * fr).clamp(0.0, rf - 1.0) as i32;
+            let iy = (cy + t[1] * fr).clamp(0.0, rf - 1.0) as i32;
+            let occ = self.depth[iy as usize * self.res + ix as usize];
+            if occ <= pl + bias {
+                lit += 1.0;
+            }
+            total += 1.0;
+        }
+        lit / total
     }
 }
 
@@ -1818,6 +1881,7 @@ impl SceneRenderer {
             texs: &tex_list,
             shadow: shadow.as_ref(),
             shadow_strength: rs.shadow_strength,
+            shadow_softness: rs.shadow_softness,
         };
         std::thread::scope(|scope| {
             let color_chunks = hdr.chunks_mut(band_rows * (w as usize) * 3);
@@ -1904,6 +1968,7 @@ struct RasterCtx<'a> {
     texs: &'a [&'a TexImage],
     shadow: Option<&'a ShadowMap>,
     shadow_strength: f32,
+    shadow_softness: f32,
 }
 
 impl RasterCtx<'_> {
@@ -1974,6 +2039,7 @@ impl RasterCtx<'_> {
                         self.eye,
                         self.shadow,
                         self.shadow_strength,
+                        self.shadow_softness,
                     );
                     let o = px as usize * 3;
                     crow[o] = col[0].clamp(0.0, 64.0);
@@ -2005,6 +2071,7 @@ fn shade(
     eye: [f32; 3],
     shadow: Option<&ShadowMap>,
     shadow_strength: f32,
+    shadow_softness: f32,
 ) -> ([f32; 3], f32) {
     let nl = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
     let nn = [n[0] / nl, n[1] / nl, n[2] / nl];
@@ -2017,7 +2084,7 @@ fn shade(
     // v0.81.0：主光被挡时只压直射（漫反射 + 高光），环境光 / 补光 / 背光保持。
     let dk = if dk_raw > 0.0 {
         match shadow {
-            Some(sm) => dk_raw * (1.0 - shadow_strength * (1.0 - sm.sample(pos, nn))),
+            Some(sm) => dk_raw * (1.0 - shadow_strength * (1.0 - sm.sample(pos, nn, shadow_softness))),
             None => dk_raw,
         }
     } else {
@@ -2258,17 +2325,17 @@ mod tests {
         tris.extend(quad_y(200.0, 200.0, [0.0, 1.0, 0.0]));
         let sm = ShadowMap::build(&tris).expect("应生成阴影图");
         // 遮挡板正下方的地面点 → 被挡（3×3 PCF 全黑）
-        let under = sm.sample([0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let under = sm.sample([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.0);
         assert!(under < 0.05, "遮挡板正下方应被阴影覆盖，实际 {under}");
         // 遮挡板外侧的地面点 → 受光
-        let outside = sm.sample([350.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let outside = sm.sample([350.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.0);
         assert!(outside > 0.99, "遮挡板外侧应受光，实际 {outside}");
         // 遮挡板自身顶面 → 不能被自己挡住（bias 生效）
-        let top = sm.sample([0.0, 200.0, 0.0], [0.0, 1.0, 0.0]);
+        let top = sm.sample([0.0, 200.0, 0.0], [0.0, 1.0, 0.0], 0.0);
         assert!(top > 0.95, "遮挡板顶面不应自阴影，实际 {top}");
         // 去掉遮挡板后正下方恢复受光
         let floor_only = ShadowMap::build(&quad_y(0.0, 800.0, [0.0, 1.0, 0.0]));
-        let lit = floor_only.expect("仅地面").sample([0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let lit = floor_only.expect("仅地面").sample([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.0);
         assert!(lit > 0.99, "没有遮挡物时应全亮，实际 {lit}");
         assert!(ShadowMap::build(&[]).is_none());
     }
@@ -2389,6 +2456,89 @@ mod tests {
             cyan_on + 3 >= cyan_off,
             "自发光亮青色水晶像素不应被 SSAO 明显吃掉：{cyan_off} -> {cyan_on}"
         );
+    }
+
+    #[test]
+    fn s86_pcss_softens_penumbra_while_contact_stays_dark() {
+        // 地面 ±1200mm（y=0）+ 悬空遮挡板 y=500（±150mm）。
+        let mut tris = Vec::new();
+        tris.extend(quad_y(0.0, 1200.0, [0.0, 1.0, 0.0]));
+        tris.extend(quad_y(500.0, 150.0, [0.0, 1.0, 0.0]));
+        let sm = ShadowMap::build(&tris).expect("应生成阴影图");
+        // 遮挡板中心沿 -KEY_DIR 投到地面的阴影中心。
+        let ld = {
+            let l = (KEY_DIR[0] * KEY_DIR[0] + KEY_DIR[1] * KEY_DIR[1] + KEY_DIR[2] * KEY_DIR[2]).sqrt();
+            [KEY_DIR[0] / l, KEY_DIR[1] / l, KEY_DIR[2] / l]
+        };
+        let t = 500.0 / ld[1];
+        let cx = -ld[0] * t;
+        let cz = -ld[2] * t;
+        // 1) 正下方：PCSS 仍然接近全黑
+        let under = sm.sample([cx, 0.0, cz], [0.0, 1.0, 0.0], 0.9);
+        assert!(under < 0.1, "遮挡板正下方 PCSS 应仍为阴影，实际 {under}");
+        // 2) 远处：无遮挡物 → 全亮
+        let far = sm.sample([cx + 700.0, 0.0, cz], [0.0, 1.0, 0.0], 0.9);
+        assert!(far > 0.99, "远离遮挡物应受光，实际 {far}");
+        // 3) 扫过阴影右边缘：PCSS（0.9）的半影过渡点数明显多于硬 3×3 PCF（0.0）
+        let mut hard_partial = 0usize;
+        let mut soft_partial = 0usize;
+        let mut max_diff = 0.0f32;
+        for i in 0..32 {
+            let x = cx + 128.0 + i as f32 * 4.0;
+            let h = sm.sample([x, 0.0, cz], [0.0, 1.0, 0.0], 0.0);
+            let sft = sm.sample([x, 0.0, cz], [0.0, 1.0, 0.0], 0.9);
+            if h > 0.05 && h < 0.95 {
+                hard_partial += 1;
+            }
+            if sft > 0.05 && sft < 0.95 {
+                soft_partial += 1;
+            }
+            max_diff = max_diff.max((h - sft).abs());
+        }
+        assert!(
+            soft_partial >= hard_partial + 2,
+            "PCSS 半影应比固定 3×3 PCF 更宽：hard={hard_partial}, soft={soft_partial}"
+        );
+        assert!(max_diff > 0.1, "软硬阴影在边缘应有明显差异，实际 {max_diff}");
+    }
+
+    #[test]
+    fn s86_pcss_softness_changes_real_scene_pixels() {
+        let src = assets_dir().join("scenes/crystal_slice.scene");
+        let k = crate::kernel_scene::open_for_test(&src).expect("打开真实场景");
+        let mut r = SceneRenderer::new(Some(&assets_dir()));
+        let mut cam = k.cam;
+        cam.dist = 18_000.0;
+        r.settings = crate::render3d::RenderSettings::preset(3);
+        r.settings.ssao = false;
+        r.settings.shadows = true;
+        r.settings.shadow_strength = 1.0;
+        r.settings.shadow_softness = 0.0;
+        let (hard, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        r.settings.shadow_softness = 0.9;
+        let (soft, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        let mut changed = 0usize;
+        let mut max_diff = 0i32;
+        let mut sum_hard = 0u64;
+        let mut sum_soft = 0u64;
+        for (a, b) in hard.chunks_exact(4).zip(soft.chunks_exact(4)) {
+            if a[3] == 0 && b[3] == 0 {
+                continue;
+            }
+            let da = a[0] as i32 + a[1] as i32 + a[2] as i32;
+            let db = b[0] as i32 + b[1] as i32 + b[2] as i32;
+            let diff = (da - db).abs();
+            max_diff = max_diff.max(diff);
+            if diff > 6 {
+                changed += 1;
+            }
+            sum_hard += da.max(0) as u64;
+            sum_soft += db.max(0) as u64;
+        }
+        assert!(changed > 20, "开关 PCSS 软阴影后应有像素变化，实际 {changed}");
+        assert!(max_diff > 20, "软硬阴影边缘应有可见差异，实际 {max_diff}");
+        // 半影把阴影边缘的亮面透出来，整体不应变暗
+        assert!(sum_soft >= sum_hard.saturating_sub(sum_hard / 100));
     }
 
 }

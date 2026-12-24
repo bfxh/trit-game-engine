@@ -4857,3 +4857,27 @@ ender.asset / prefab.source / prefab.base / name / transform → 外观资源 / 
 - 新增单测：`render3d::tests::s85_ssao_flat_plane_is_clean_and_near_occluder_darkens`（纯平面不暗化 / 靠近近处凸起处变暗 / 远处不受影响 / 自发光权重 0 不变 / 强度 0 等价关闭）、`render3d::tests::s85_ssao_toggle_changes_real_scene_pixels_but_keeps_emissive_crystals`（真实 crystal_slice 开关 SSAO 变化明显、整体压暗、亮青水晶不被吃掉）。`insp_pages::tests::s83_render_settings_presets_and_sanitize` 补 SSAO 默认 / NaN 夹紧 / 指纹断言。
 - 实拍：`shots/s85-01-render-ssao.png`（电影预设 + 阴影开 + SSAO 开 · 强度 0.80；右栏滚到「环境光遮蔽（SSAO）」卡，开 chip 高亮，顶栏 `00.082.0`，HUD 29.3 ms · 83 FPS）、`s85-02-render-ssao-off.png`（同一视角关 SSAO，关 chip 高亮，23.2 ms · 86 FPS）。
 - 边界：SSAO 为屏幕空间近似，只压几何像素 HDR；全分辨率 12 样本 + 3×3 模糊在 790×620 约 +6 ms；半径 / 样本数 / 质量档未开放；全局光照 / IBL 未做。
+
+
+## §86 v0.83.0：PCSS 接触硬化软阴影（16 样本遮挡搜索 + 自适应半径 PCF）
+
+### ① `ShadowMap::sample`（`render3d.rs`）
+
+- 签名改为 `sample(&self, pos, n, softness) -> f32`。`softness <= 0.001` 走 v0.81 固定 3×3 PCF（保持原行为）；`softness > 0` 走 PCSS。
+- 公共投影：`sx/sy`、法线斜率 `slope`、`bias = texel×(1.25 + 1.8×slope.min(4)) + half×0.0004`；越界返回 1.0。
+- PCSS 第 1 步（遮挡搜索）：16 个 Vogel 盘采样点（`r = sqrt((i+0.5)/16)`、黄金角）铺在 `search_r = 3.0 + 4.0×softness` texel 半径内，收集 `occ > pl + bias` 的遮挡深度求平均 `avg`；没有遮挡物直接返回 1.0；`dist = (avg - pl).max(0)`。
+- PCSS 第 2 步（自适应 PCF）：`ang = 0.02 + 0.12×softness` rad（光源角半径）；`pen_tex = dist × ang / texel`，`fr = pen_tex.clamp(0.75, 10.0)` texel；用同一组 16 个 Vogel 点 × `fr` + 中心样本（共 17 样本）比较 `occ <= pl + bias` 求受光比例。接触处 `dist` 小 → 半径小、阴影锐；远处 `dist` 大 → 半径大、边缘软。
+- `RasterCtx` 新增 `shadow_softness: f32`；`shade()` 新增 `shadow_softness` 参数并传给 `sm.sample(pos, nn, shadow_softness)`；`render_pixels_subset` 从 `rs.shadow_softness` 填入。
+
+### ② `RenderSettings` 与 UI
+
+- 新增 `shadow_softness: f32`（0..=1.0，默认 0.55，NaN 回 0.55）；`key() -> [u32; 11]` 追加 `bits(shadow_softness)`；`RenderKey.settings` 扩为 `[u32; 11]`；预设：默认 0.55、电影 0.78、明亮 0.45、干净 0.55。
+- `insp_pages::draw_render_page`「阴影」卡在「强度」下新增「软阴影」`drag_value 0.01`（0–1.0）+ 说明；顶部说明改为「主光方向阴影（PCSS 软阴影）→ SSAO 环境光遮蔽 → 曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB」。
+- `ui.toml` `[render]` 新增 `shadow_softness`，旧档缺字段经 `#[serde(default)]` 自动补默认；`s83_render_settings_roundtrip_and_old_toml_defaults` 的 `shadow` 前缀过滤自动覆盖该字段。
+
+### ③ 测试 / 实拍
+
+- `cargo test -p editor-core -p ui-kit -p editor-app --offline`：editor-core **47 passed**、ui-kit **3 passed**、editor-app **174 passed / 0 failed / 1 ignored**；`cargo check -p editor-app --tests --offline` 0 warning。版本 `0.83.0`（顶栏 `00.083.0`）。
+- 新增单测：`render3d::tests::s86_pcss_softens_penumbra_while_contact_stays_dark`（遮挡板正下方 PCSS < 0.1、远处 > 0.99、边缘扫描半影过渡点数 soft ≥ hard + 2、最大差异 > 0.1）、`render3d::tests::s86_pcss_softness_changes_real_scene_pixels`（真实 crystal_slice 软 0.9 vs 硬 0.0：变化 >20 像素、最大差异 >20、整体不变暗）。`insp_pages::tests::s83_render_settings_presets_and_sanitize` 补默认 / NaN 夹紧 / 指纹断言。
+- 实拍：`shots/s86-01-pcss-soft-shadows.png`（电影预设 + 阴影开 + 软阴影 0.78 + SSAO 开；右栏「阴影」卡完整可见，塔楼阴影边缘明显变柔，32.7 ms · 86 FPS）、`s86-02-pcss-hard-shadows.png`（同一视角软阴影 0.00，边缘锐利，29.0 ms · 87 FPS）。
+- 边界：软阴影只在主光方向阴影上做；每帧重建 1024² 深度图；PCSS 每像素最多 33 次深度读取（16 搜索 + 17 PCF），790×620 约 +3.7 ms；光源尺寸只暴露 0–1 柔和度，不暴露物理角度。

@@ -696,7 +696,7 @@ pub fn draw_render_page(ui: &mut Ui, theme: &Theme, s: &mut RenderSettings) -> b
             insp::note(
                 ui,
                 theme,
-                "场景视口现在走线性 HDR 光栅化 + 后处理管线：主光方向阴影（3×3 PCF）→ SSAO 环境光遮蔽 → 曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB。参数改完立刻重渲（相机 / 场景 / 设置都在缓存键里），偏好随 ui.toml 落盘。",
+                "场景视口现在走线性 HDR 光栅化 + 后处理管线：主光方向阴影（PCSS 软阴影）→ SSAO 环境光遮蔽 → 曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB。参数改完立刻重渲（相机 / 场景 / 设置都在缓存键里），偏好随 ui.toml 落盘。",
             );
         });
         ui.add_space(8.0);
@@ -750,7 +750,12 @@ pub fn draw_render_page(ui: &mut Ui, theme: &Theme, s: &mut RenderSettings) -> b
                 w::drag_value(ui, &mut s.shadow_strength, 0.01, 70.0);
                 ui.label(w::dim(theme, "0–1.0"));
             });
-            ui.label(w::dim(theme, "1024² 正交深度图 + 3×3 PCF 软阴影；只压主光直射（漫反射 / 高光），环境光与补光不动。"));
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "软阴影", 60.0);
+                w::drag_value(ui, &mut s.shadow_softness, 0.01, 70.0);
+                ui.label(w::dim(theme, "0–1.0"));
+            });
+            ui.label(w::dim(theme, "1024² 正交深度图；软阴影 = PCSS（16 样本遮挡搜索 + 自适应半径 PCF），靠近遮挡物锐、越远越柔；0 = 固定 3×3 PCF。只压主光直射，环境光与补光不动。"));
         });
         ui.add_space(8.0);
         card(ui, theme, "环境光遮蔽（SSAO）", None, |ui| {
@@ -1088,7 +1093,7 @@ mod tests {
         // 默认：色调映射开、背景透明、有微弱泛光与暗角、主光阴影开
         let d = RenderSettings::default();
         assert!(d.tonemap && d.bg == 0 && d.bloom > 0.0 && d.vignette > 0.0);
-        assert!(d.shadows && d.shadow_strength > 0.0);
+        assert!(d.shadows && d.shadow_strength > 0.0 && d.shadow_softness > 0.0);
         assert!(d.ssao && d.ssao_strength > 0.0);
         // 干净预设：关掉全部后处理
         let clean = RenderSettings::preset(3);
@@ -1103,6 +1108,7 @@ mod tests {
             bg: 9,
             shadows: true,
             shadow_strength: f32::INFINITY,
+            shadow_softness: f32::NAN,
             ssao: true,
             ssao_strength: f32::NAN,
         }
@@ -1113,6 +1119,7 @@ mod tests {
         assert_eq!(bad.vignette, 1.0);
         assert_eq!(bad.bg, 2);
         assert_eq!(bad.shadow_strength, 0.78);
+        assert_eq!(bad.shadow_softness, 0.55);
         assert_eq!(bad.ssao_strength, 0.65);
         // 指纹：参数变化 → 键变化（含阴影 / SSAO 开关与强度）；+0.0 与 -0.0 归一后相同
         assert_ne!(d.key(), clean.key());
@@ -1122,6 +1129,9 @@ mod tests {
         let mut weak_sh = d;
         weak_sh.shadow_strength = 0.3;
         assert_ne!(weak_sh.key(), d.key());
+        let mut sharp_sh = d;
+        sharp_sh.shadow_softness = 0.0;
+        assert_ne!(sharp_sh.key(), d.key());
         let mut no_ao = d;
         no_ao.ssao = false;
         assert_ne!(no_ao.key(), d.key());

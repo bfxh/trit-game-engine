@@ -1,6 +1,15 @@
 # 更新日志
 # 更新日志
 
+## v0.83.0 — 2026-12-24
+
+### 第 86 轮：PCSS 接触硬化软阴影（16 样本遮挡搜索 + 自适应半径 PCF）
+- **PCSS 软阴影**（`editor-app/src/render3d.rs` `ShadowMap::sample(pos, n, softness)`）：`softness <= 0` 保留 v0.81 固定 3×3 PCF；`> 0` 时先做 16 样本 Vogel 盘遮挡搜索（`search_r = 3.0 + 4.0×softness` texel，筛出 `occ > pl + bias` 的遮挡物并求平均遮挡深度），再按 `penumbra = (avg - pl) × 光源角半径 / texel` 计算自适应 PCF 半径（`0.75..10 texel`，16 样本 Vogel 盘 + 中心样本），`ang = 0.02 + 0.12×softness` rad。靠近遮挡物 penumbra 小、接触处保持锐利；遮挡物越远 penumbra 越大、阴影越柔和。
+- **`RenderSettings` 扩展**：新增 `shadow_softness: f32`（0..=1.0，默认 0.55，NaN 回 0.55）；`key() -> [u32; 11]`、`RenderKey.settings` 扩为 `[u32; 11]`；预设：默认 0.55、电影 0.78、明亮 0.45、干净 0.55。`RasterCtx` / `shade` 透传 `shadow_softness` 到 `ShadowMap::sample`；`ui.toml` `[render]` 新增 `shadow_softness`，旧档缺字段自动默认。
+- **右栏「阴影」卡新增「软阴影」行**：`drag_value 0.01` 范围 0–1.0，说明「1024² 正交深度图；软阴影 = PCSS（16 样本遮挡搜索 + 自适应半径 PCF），靠近遮挡物锐、越远越柔；0 = 固定 3×3 PCF。只压主光直射，环境光与补光不动」；顶部说明改为「主光方向阴影（PCSS 软阴影）→ SSAO 环境光遮蔽 → …」。
+- **验收**：`cargo test -p editor-core -p ui-kit -p editor-app --offline`：editor-core **47 passed**、ui-kit **3 passed**、editor-app **174 passed / 0 failed / 1 ignored**；`cargo check -p editor-app --tests --offline` 0 warning。新增单测：`render3d::tests::s86_pcss_softens_penumbra_while_contact_stays_dark`（遮挡板正下方仍近全黑、远处受光、扫过阴影边缘 PCSS 半影过渡点数明显多于 3×3 PCF 且最大差异 >0.1）、`render3d::tests::s86_pcss_softness_changes_real_scene_pixels`（真实 crystal_slice 软 / 硬阴影像素变化、最大差异 >20、整体不变暗）；`insp_pages::tests::s83_render_settings_presets_and_sanitize` 补软阴影默认 / NaN 夹紧 / 指纹。实拍 `shots/s86-01-pcss-soft-shadows.png`（软阴影 0.78，32.7 ms · 86 FPS）、`s86-02-pcss-hard-shadows.png`（软阴影 0.00，29.0 ms · 87 FPS；边缘明显更锐）。
+- **边界**：单张 1024² 阴影图仍每帧重建；PCSS 每受光像素最多 16 次遮挡搜索 + 17 次 PCF 深度读取，790×620 约 +3.7 ms；只有主光一盏方向光；无 PCSS 可变光源尺寸 UI（仅 0–1 柔和度滑块）。
+
 ## v0.82.0 — 2026-12-24
 
 ### 第 85 轮：SSAO 环境光遮蔽（12 样本半球 + 3×3 模糊）
