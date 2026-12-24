@@ -1172,13 +1172,15 @@ mod tests {
         st.render.probe_y = 1700.0;
         st.render.probe_z = -800.0; // v0.88.0：反射探针开关与位置随 ui.toml 落盘
         st.render.render_scale = 0.75; // v0.89.0：渲染缩放随 ui.toml 落盘
+        st.render.godrays = true;
+        st.render.godray_strength = 0.8; // v0.92.0：体积光开关与强度随 ui.toml 落盘
         let text = toml::to_string(&st).unwrap();
         let back: UiSettings = toml::from_str(&text).unwrap();
         assert_eq!(back.render, st.render);
         // 旧版 ui.toml 没有 [render]：缺字段回默认（色调映射开、透明背景、无 HDRI）
         let old = text
             .lines()
-            .filter(|l| !l.starts_with("exposure") && !l.starts_with("tonemap") && !l.starts_with("bloom") && !l.starts_with("vignette") && !l.starts_with("bg") && !l.starts_with("shadow") && !l.starts_with("ssao") && !l.starts_with("ibl") && !l.starts_with("hdri") && !l.starts_with("ssr") && !l.starts_with("fog") && !l.starts_with("probe") && !l.starts_with("render_scale"))
+            .filter(|l| !l.starts_with("exposure") && !l.starts_with("tonemap") && !l.starts_with("bloom") && !l.starts_with("vignette") && !l.starts_with("bg") && !l.starts_with("shadow") && !l.starts_with("ssao") && !l.starts_with("ibl") && !l.starts_with("hdri") && !l.starts_with("ssr") && !l.starts_with("fog") && !l.starts_with("probe") && !l.starts_with("render_scale") && !l.starts_with("godrays") && !l.starts_with("godray"))
             .collect::<Vec<_>>()
             .join("\n");
         let parsed: UiSettings = toml::from_str(&old).unwrap();
@@ -1198,6 +1200,8 @@ mod tests {
             (0.0, 1600.0, 0.0)
         );
         assert_eq!(parsed.render.render_scale, 1.0);
+        assert!(!parsed.render.godrays, "旧档缺 godrays 应回默认关");
+        assert_eq!(parsed.render.godray_strength, 0.55);
     }
 
 }

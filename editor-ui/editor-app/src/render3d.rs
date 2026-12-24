@@ -653,6 +653,11 @@ pub struct RenderSettings {
     /// 0.5 = 宽高各一半（1/4 像素）最快；0.75 ≈ 0.56× 像素；1.0 = 原生分辨率。只影响视口实时预览，
     /// 缩略图 / 探针捕获 / 导出走各自固定尺寸。
     pub render_scale: f32,
+    /// 体积光 / 屏幕空间光轴（v0.92.0，默认关）：HDR 里超过 1.0 的亮像素（HDRI 太阳 / 强高光）在 1/4 分辨率
+    /// 朝最亮区域（掩码亮度加权中心）径向拖 24 步（每步 ×0.94 衰减）后双线性叠回 HDR；纯屏幕空间近似，不读深度遮挡。
+    pub godrays: bool,
+    /// 体积光强度（0..=1.0，默认 0.55）。
+    pub godray_strength: f32,
 }
 
 impl Default for RenderSettings {
@@ -685,6 +690,8 @@ impl Default for RenderSettings {
             probe_y: 1600.0,
             probe_z: 0.0,
             render_scale: 1.0,
+            godrays: false,
+            godray_strength: 0.55,
         }
     }
 }
@@ -726,12 +733,13 @@ impl RenderSettings {
         self.probe_y = f(self.probe_y, -200_000.0, 200_000.0, 1600.0);
         self.probe_z = f(self.probe_z, -200_000.0, 200_000.0, 0.0);
         self.render_scale = f(self.render_scale, 0.5, 1.0, 1.0);
+        self.godray_strength = f(self.godray_strength, 0.0, 1.0, 0.55);
         self.hdri = self.hdri.trim().chars().take(512).collect();
         self
     }
 
     /// 进缓存键用的整数指纹（f32 用位模式，+0.0 归一）。
-    pub fn key(&self) -> [u32; 27] {
+    pub fn key(&self) -> [u32; 29] {
         let s = self.clone().sanitized();
         let bits = |v: f32| if v == 0.0 { 0 } else { v.to_bits() };
         let hdri_key = if s.hdri.is_empty() {
@@ -769,6 +777,8 @@ impl RenderSettings {
             bits(s.probe_y),
             bits(s.probe_z),
             bits(s.render_scale),
+            s.godrays as u32,
+            bits(s.godray_strength),
         ]
     }
 
@@ -805,6 +815,8 @@ impl RenderSettings {
                 probe_y: 1600.0,
                 probe_z: 0.0,
                 render_scale: 1.0,
+                godrays: true,
+                godray_strength: 0.55,
             },
             2 => Self {
                 exposure: 1.45,
@@ -834,6 +846,8 @@ impl RenderSettings {
                 probe_y: 1600.0,
                 probe_z: 0.0,
                 render_scale: 1.0,
+                godrays: false,
+                godray_strength: 0.45,
             },
             3 => Self {
                 exposure: 1.0,
@@ -863,6 +877,8 @@ impl RenderSettings {
                 probe_y: 1600.0,
                 probe_z: 0.0,
                 render_scale: 1.0,
+                godrays: false,
+                godray_strength: 0.55,
             },
             _ => Self::default(),
         }
@@ -2014,6 +2030,122 @@ fn apply_ssr(
     }
 }
 
+/// v0.92.0：体积光 / 屏幕空间光轴（1/4 分辨率径向光束，纯函数只改 hdr）。
+/// 亮像素掩码 = max(hdr − 1.0, 0) 按 4×4 平均降采样到 1/4；取掩码的亮度加权中心作为光源屏幕位置
+/// （自动跟随 HDRI 太阳 / 强高光，不需要知道主光方向），每个低分辨率像素朝它走 24 步累加
+/// （每步 ×0.94 衰减，出界即停），再双线性叠回全分辨率 HDR（乘强度 × 4.2）。无亮像素时不生效。
+fn apply_godrays(hdr: &mut [f32], w: u32, h: u32, strength: f32) {
+    let w = w as usize;
+    let h = h as usize;
+    let n = w * h;
+    if n == 0 || w < 8 || h < 8 || hdr.len() < n * 3 {
+        return;
+    }
+    let s = strength.clamp(0.0, 1.0);
+    if s <= 0.001 {
+        return;
+    }
+    let qw = (w + 3) / 4;
+    let qh = (h + 3) / 4;
+    if qw == 0 || qh == 0 {
+        return;
+    }
+    let mut mask = vec![[0.0f32; 3]; qw * qh];
+    let mut total = 0.0f32;
+    let mut sum_x = 0.0f32;
+    let mut sum_y = 0.0f32;
+    for qy in 0..qh {
+        for qx in 0..qw {
+            let mut acc = [0.0f32; 3];
+            let mut cnt = 0.0f32;
+            for by in 0..4 {
+                let y = qy * 4 + by;
+                if y >= h {
+                    break;
+                }
+                for bx in 0..4 {
+                    let x = qx * 4 + bx;
+                    if x >= w {
+                        break;
+                    }
+                    let o = (y * w + x) * 3;
+                    for k in 0..3 {
+                        acc[k] += (hdr[o + k] - 1.0).max(0.0);
+                    }
+                    cnt += 1.0;
+                }
+            }
+            let inv = if cnt > 0.0 { 1.0 / cnt } else { 0.0 };
+            let c = [acc[0] * inv, acc[1] * inv, acc[2] * inv];
+            mask[qy * qw + qx] = c;
+            let l = c[0] + c[1] + c[2];
+            total += l;
+            sum_x += l * (qx as f32 + 0.5);
+            sum_y += l * (qy as f32 + 0.5);
+        }
+    }
+    if total <= 1e-4 {
+        return;
+    }
+    let sqx = sum_x / total;
+    let sqy = sum_y / total;
+    let steps = 24usize;
+    let decay = 0.94f32;
+    let inv_steps = 1.0 / steps as f32;
+    let mut rays = vec![[0.0f32; 3]; qw * qh];
+    for qy in 0..qh {
+        for qx in 0..qw {
+            let dx = (sqx - (qx as f32 + 0.5)) * inv_steps;
+            let dy = (sqy - (qy as f32 + 0.5)) * inv_steps;
+            let mut acc = [0.0f32; 3];
+            let mut wgt = 1.0f32;
+            for i in 1..=steps {
+                let px = qx as f32 + 0.49 + dx * i as f32;
+                let py = qy as f32 + 0.49 + dy * i as f32;
+                let ix = px.floor() as i32;
+                let iy = py.floor() as i32;
+                if ix < 0 || iy < 0 || ix as usize >= qw || iy as usize >= qh {
+                    break;
+                }
+                let c = mask[iy as usize * qw + ix as usize];
+                acc[0] += c[0] * wgt;
+                acc[1] += c[1] * wgt;
+                acc[2] += c[2] * wgt;
+                wgt *= decay;
+            }
+            rays[qy * qw + qx] = [acc[0] * inv_steps, acc[1] * inv_steps, acc[2] * inv_steps];
+        }
+    }
+    let gain = s * 4.2;
+    for y in 0..h {
+        for x in 0..w {
+            let fx = (x as f32 + 0.5) / 4.0 - 0.5;
+            let fy = (y as f32 + 0.5) / 4.0 - 0.5;
+            let x0 = fx.floor() as i32;
+            let y0 = fy.floor() as i32;
+            let tx = fx - x0 as f32;
+            let ty = fy - y0 as f32;
+            let g = |ix: i32, iy: i32| -> [f32; 3] {
+                if ix < 0 || iy < 0 || ix >= qw as i32 || iy >= qh as i32 {
+                    [0.0; 3]
+                } else {
+                    rays[iy as usize * qw + ix as usize]
+                }
+            };
+            let c00 = g(x0, y0);
+            let c10 = g(x0 + 1, y0);
+            let c01 = g(x0, y0 + 1);
+            let c11 = g(x0 + 1, y0 + 1);
+            let o = (y * w + x) * 3;
+            for k in 0..3 {
+                let top = c00[k] + (c10[k] - c00[k]) * tx;
+                let bot = c01[k] + (c11[k] - c01[k]) * tx;
+                hdr[o + k] += (top + (bot - top) * ty) * gain;
+            }
+        }
+    }
+}
+
 // ─────────────────────────── 渲染器 ───────────────────────────
 
 #[derive(Clone, PartialEq, Eq)]
@@ -2023,7 +2155,7 @@ struct RenderKey {
     cam: [u32; 6],
     sig: u64,
     /// v0.80.0：渲染设置指纹（改曝光 / 泛光 / 背景 / 阴影 / SSAO / IBL / HDRI / SSR / 大气雾 / 反射探针 / 渲染缩放等要重渲）。
-    settings: [u32; 27],
+    settings: [u32; 29],
 }
 
 #[derive(Clone)]
@@ -2484,7 +2616,7 @@ pub struct SceneRenderer {
     pub probe_status: String,
     /// v0.90.0：上次渲染各阶段耗时（ms）：[光栅, 阴影图, SSAO, SSR, 大气雾, 后处理]；
     /// `render_pixels_view` 拿的是 `&self`，所以用 `Cell` 写回；未启用 / 跳过的阶段记 0。
-    pub pass_ms: std::cell::Cell<[f32; 6]>,
+    pub pass_ms: std::cell::Cell<[f32; 7]>,
     /// v0.91.0：阴影图缓存（键 = 世界三角形顶点指纹；命中时阴影图阶段≈0 ms）。
     shadow_cache: std::cell::RefCell<Option<(u64, ShadowMap)>>,
 }
@@ -2510,7 +2642,7 @@ impl SceneRenderer {
             probe_map: None,
             probe_key: None,
             probe_status: "未启用反射探针（用 HDRI / 程序化环境）".to_owned(),
-            pass_ms: std::cell::Cell::new([0.0; 6]),
+            pass_ms: std::cell::Cell::new([0.0; 7]),
             shadow_cache: std::cell::RefCell::new(None),
         };
         me.load_assets();
@@ -3366,6 +3498,12 @@ impl SceneRenderer {
             apply_atmosphere_fog(&mut hdr, &depth, w, h, &rs, eye, right, up, fwd, env_active);
         }
         let ms_fog = t_fog.elapsed().as_secs_f32() * 1000.0;
+        // 3.8) 体积光（v0.92.0）：亮像素朝主光屏幕位置径向拖出光束，1/4 分辨率算完叠回 HDR。
+        let t_rays = Instant::now();
+        if rs.godrays && rs.godray_strength > 0.001 {
+            apply_godrays(&mut hdr, w, h, rs.godray_strength);
+        }
+        let ms_rays = t_rays.elapsed().as_secs_f32() * 1000.0;
         // 4) 后处理：曝光 → 泛光 → 暗角 → 色调映射 → sRGB8（v0.80.0）。
         //    v0.85.0：HDRI 启用时背景已预填天空辐射，走 env_bg 分支。
         let t_post = Instant::now();
@@ -3373,7 +3511,7 @@ impl SceneRenderer {
         let ms_post = t_post.elapsed().as_secs_f32() * 1000.0;
         // v0.90.0：分阶段耗时（光栅 / 阴影图 / SSAO / SSR / 大气雾 / 后处理）。
         self.pass_ms
-            .set([ms_raster, ms_shadow, ms_ssao, ms_ssr, ms_fog, ms_post]);
+            .set([ms_raster, ms_shadow, ms_ssao, ms_ssr, ms_fog, ms_post, ms_rays]);
 
         (rgba, ptris.len() as u32)
     }
@@ -4822,7 +4960,7 @@ mod tests {
         r.settings.hdri.clear();
         let _ = r.render_pixels(k.doc.scene(), &cam, 480, 330);
         let p = r.pass_ms.get();
-        for (i, name) in ["光栅", "阴影图", "SSAO", "SSR", "大气雾", "后处理"].iter().enumerate() {
+        for (i, name) in ["光栅", "阴影图", "SSAO", "SSR", "大气雾", "后处理", "体积光"].iter().enumerate() {
             assert!(p[i] > 0.0, "{name} 阶段应有时耗（p={p:?}）");
             assert!(p[i] < 5000.0, "{name} 阶段耗时应合理（p={p:?}）");
         }
@@ -4831,10 +4969,11 @@ mod tests {
         r.settings.ssao = false;
         r.settings.ssr = false;
         r.settings.fog = false;
+        r.settings.godrays = false;
         let _ = r.render_pixels(k.doc.scene(), &cam, 320, 220);
         let q = r.pass_ms.get();
         assert!(
-            q[1] < 0.05 && q[2] < 0.05 && q[3] < 0.05 && q[4] < 0.05,
+            q[1] < 0.05 && q[2] < 0.05 && q[3] < 0.05 && q[4] < 0.05 && q[6] < 0.05,
             "关掉的阶段应≈0：{q:?}"
         );
         assert!(q[0] > 0.0 && q[5] > 0.0, "光栅与后处理始终有时耗：{q:?}");
@@ -4880,5 +5019,85 @@ mod tests {
         };
         assert_ne!(shadow_cache_key(&[mk(0.0)]), shadow_cache_key(&[mk(0.5)]));
         assert_eq!(shadow_cache_key(&[mk(0.0)]), shadow_cache_key(&[mk(0.0)]));
+    }
+
+    #[test]
+    fn s95_godrays_drag_bright_pixels_toward_light_source() {
+        let (w, h) = (64usize, 48usize);
+        let mut base = vec![0.0f32; w * h * 3];
+        for y in 22..26 {
+            for x in 30..34 {
+                let o = (y * w + x) * 3;
+                base[o] = 25.0;
+                base[o + 1] = 20.0;
+                base[o + 2] = 10.0;
+            }
+        }
+        // 强度 0：完全不变
+        let mut off = base.clone();
+        apply_godrays(&mut off, w as u32, h as u32, 0.0);
+        assert_eq!(off, base, "强度 0 不应改变 HDR");
+        // 全暗：没有亮源，不生效
+        let mut dark = vec![0.2f32; w * h * 3];
+        let dark0 = dark.clone();
+        apply_godrays(&mut dark, w as u32, h as u32, 0.6);
+        assert_eq!(dark, dark0, "无 >1.0 亮像素时不应产生体积光");
+        // 开体积光：靠近亮斑的像素明显变亮，远处也有微弱光束
+        let mut on = base.clone();
+        apply_godrays(&mut on, w as u32, h as u32, 0.6);
+        let lum = |buf: &[f32], x: usize, y: usize| -> f32 {
+            let o = (y * w + x) * 3;
+            buf[o] + buf[o + 1] + buf[o + 2]
+        };
+        let near = lum(&on, 27, 24) - lum(&base, 27, 24);
+        let far = lum(&on, 4, 24) - lum(&base, 4, 24);
+        assert!(near > 0.5, "靠近亮斑应被光束明显提亮（near={near}）");
+        assert!(near > far, "越靠近光源光束越亮（near={near}, far={far}）");
+        assert!(far >= 0.0, "远处光束不应为负（far={far}）");
+        // 亮源换到左侧：左像素变、右侧原位置近邻变弱
+        let mut left = vec![0.0f32; w * h * 3];
+        for y in 22..26 {
+            for x in 6..10 {
+                let o = (y * w + x) * 3;
+                left[o] = 25.0;
+            }
+        }
+        let mut on_l = left.clone();
+        apply_godrays(&mut on_l, w as u32, h as u32, 0.6);
+        let near_l = lum(&on_l, 12, 24) - lum(&left, 12, 24);
+        let wrong_side = lum(&on_l, 24, 24) - lum(&left, 24, 24);
+        assert!(near_l > 0.5, "光源在左侧时其右侧近邻应变亮（{near_l}）");
+        assert!(wrong_side < near_l, "光束应朝亮源方向（{wrong_side} < {near_l}）");
+        // 真实场景 + golden_hour HDRI（默认相机可见太阳）：开体积光明显改写画面，关掉后逐字节还原
+        let src = assets_dir().join("scenes/crystal_slice.scene");
+        let k = crate::kernel_scene::open_for_test(&src).expect("打开真实场景");
+        let mut r = SceneRenderer::new(Some(&assets_dir()));
+        r.settings = RenderSettings::preset(3);
+        r.settings.shadows = false;
+        r.settings.ssao = false;
+        r.settings.ssr = false;
+        r.settings.fog = false;
+        r.settings.probe = false;
+        r.settings.ibl = true;
+        let _ = r.load_hdri("hdri/golden_hour.hdr").expect("加载示例 HDRI");
+        r.settings.hdri = "hdri/golden_hour.hdr".to_string();
+        r.settings.godrays = false;
+        let (a, _) = r.render_pixels(k.doc.scene(), &k.cam, 320, 220);
+        r.settings.godrays = true;
+        r.settings.godray_strength = 0.7;
+        let (b, _) = r.render_pixels(k.doc.scene(), &k.cam, 320, 220);
+        let mut changed = 0usize;
+        for (x, y) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+            let d = (x[0] as i32 - y[0] as i32).abs()
+                + (x[1] as i32 - y[1] as i32).abs()
+                + (x[2] as i32 - y[2] as i32).abs();
+            if d > 3 {
+                changed += 1;
+            }
+        }
+        assert!(changed > 1000, "真实场景 + HDRI 下体积光应明显改写画面（changed={changed}）");
+        r.settings.godrays = false;
+        let (c, _) = r.render_pixels(k.doc.scene(), &k.cam, 320, 220);
+        assert_eq!(a, c, "关掉体积光应逐字节回到无体积光画面");
     }
 }

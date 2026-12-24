@@ -698,7 +698,7 @@ pub fn draw_render_page(
     s: &mut RenderSettings,
     hdri_status: &str,
     probe_status: &str,
-    pass_ms: [f32; 6],
+    pass_ms: [f32; 7],
 ) -> bool {
     let before = s.clone().sanitized();
     page_scroll(ui, |ui| {
@@ -735,8 +735,8 @@ pub fn draw_render_page(
             ui.label(w::dim(
                 theme,
                 &format!(
-                    "上次渲染分阶段（合计 {:.1} ms，不含天空预填 / 场景准备；阴影图 0 = 命中缓存 / 未启用）：光栅 {:.1} · 阴影图 {:.1} · SSAO {:.1} · SSR {:.1} · 大气雾 {:.1} · 后处理 {:.1} ms",
-                    sum, pass_ms[0], pass_ms[1], pass_ms[2], pass_ms[3], pass_ms[4], pass_ms[5]
+                    "上次渲染分阶段（合计 {:.1} ms，不含天空预填 / 场景准备；阴影图 0 = 命中缓存 / 未启用）：光栅 {:.1} · 阴影图 {:.1} · SSAO {:.1} · SSR {:.1} · 大气雾 {:.1} · 体积光 {:.1} · 后处理 {:.1} ms",
+                    sum, pass_ms[0], pass_ms[1], pass_ms[2], pass_ms[3], pass_ms[4], pass_ms[6], pass_ms[5]
                 ),
             ));
         });
@@ -960,6 +960,24 @@ pub fn draw_render_page(
             ui.label(w::dim(theme, "只雾化几何像素（天空保持原样）：消光 σ = 密度 × 0.018/m，沿视线积分指数高度雾（特征高度 5 m，高度衰减 0 = 均匀距离雾）；雾色取 HDRI 地平线（无 HDRI 用暮色地平线），再叠加主光方向前向散射亮雾。"));
         });
         ui.add_space(8.0);
+        card(ui, theme, "体积光（屏幕空间光轴）", None, |ui| {
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "体积光", 60.0);
+                if w::chip(ui, theme, "开", s.godrays).clicked() {
+                    s.godrays = true;
+                }
+                if w::chip(ui, theme, "关", !s.godrays).clicked() {
+                    s.godrays = false;
+                }
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "强度", 60.0);
+                w::drag_value(ui, &mut s.godray_strength, 0.01, 70.0);
+                ui.label(w::dim(theme, "0–1.0"));
+            });
+            ui.label(w::dim(theme, "把 HDR 里超过 1.0 的亮像素（HDRI 太阳 / 强高光）在 1/4 分辨率朝最亮区域（亮像素的亮度加权中心）径向拖 24 步（每步 ×0.94 衰减、出界即停），再双线性叠回 HDR 走曝光 / 色调映射；越靠近亮源越亮，画面里没有超过 1.0 的亮源时不生效。纯屏幕空间近似，不读深度遮挡。"));
+        });
+        ui.add_space(8.0);
         card(ui, theme, "泛光（Bloom）", None, |ui| {
             ui.horizontal(|ui| {
                 w::prop_label(ui, theme, "强度", 60.0);
@@ -1006,7 +1024,7 @@ pub fn draw_render_page_temp(ui: &mut Ui, theme: &Theme) {
         .ctx()
         .data(|d| d.get_temp::<RenderSettings>(id))
         .unwrap_or_default();
-    let _ = draw_render_page(ui, theme, &mut s, "", "", [0.0; 6]);
+    let _ = draw_render_page(ui, theme, &mut s, "", "", [0.0; 7]);
     ui.ctx().data_mut(|d| d.insert_temp(id, s));
 }
 
@@ -1335,6 +1353,8 @@ mod tests {
             probe_y: 999_999.0,
             probe_z: f32::INFINITY,
             render_scale: f32::NAN,
+            godrays: true,
+            godray_strength: f32::NAN,
         }
         .sanitized();
         assert_eq!(bad.exposure, 1.0);
@@ -1358,6 +1378,8 @@ mod tests {
         assert_eq!(bad.probe_z, 0.0, "探针 Z 非有限回默认 0");
         assert_eq!(bad.render_scale, 1.0, "渲染缩放 NaN 回默认 1.0");
         assert_eq!(d.render_scale, 1.0, "默认渲染缩放 1.0");
+        assert_eq!(bad.godray_strength, 0.55, "体积光强度 NaN 回默认 0.55");
+        assert!(!d.godrays, "默认不开体积光");
         assert!(!d.probe, "默认反射探针关");
         assert_eq!((d.probe_x, d.probe_y, d.probe_z), (0.0, 1600.0, 0.0), "探针默认位置 (0,1600,0)");
         assert!(!d.fog, "默认大气雾关");
@@ -1460,6 +1482,20 @@ mod tests {
         sc_hi.render_scale = 3.0;
         assert_eq!(sc_hi.sanitized().render_scale, 1.0);
         assert_eq!(RenderSettings::preset(1).render_scale, 1.0, "电影预设默认原生分辨率");
+        // v0.92.0：体积光开关与强度进缓存键；电影预设默认开
+        assert!(RenderSettings::preset(1).godrays, "电影预设默认开体积光");
+        let mut gr = d.clone();
+        gr.godrays = true;
+        assert_ne!(gr.key(), d.key());
+        let mut grs = d.clone();
+        grs.godray_strength = 0.85;
+        assert_ne!(grs.key(), d.key());
+        let mut gr_lo = d.clone();
+        gr_lo.godray_strength = -3.0;
+        assert_eq!(gr_lo.sanitized().godray_strength, 0.0);
+        let mut gr_hi = d.clone();
+        gr_hi.godray_strength = 9.0;
+        assert_eq!(gr_hi.sanitized().godray_strength, 1.0);
         let mut z = clean.clone();
         z.vignette = -0.0;
         assert_eq!(z.key(), clean.key());
