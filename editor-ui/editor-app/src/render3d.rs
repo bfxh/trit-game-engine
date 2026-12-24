@@ -1,0 +1,1416 @@
+//! 场景视口「真渲染」：CPU 软件光栅化器（透视相机 + z-buffer + 真实贴图 + 光照 + 自发光）。
+//!
+//! 不再用 `render.half_mm` 的假色块代理，而是读工程真实资产（`assets/assets.json`、
+//! `assets/textures/*.png`、`assets/models/*.glb`），按和游戏进程 `trit-window` /
+//! `lssmj-scene-wgpu` 同一套契约把 `trit-scene` 的场景画出来：
+//!
+//! - 材质按实体 `render.asset` 从 `assets.json` 取：`base_color` / `metallic` / `roughness` /
+//!   `emissive` / `emissive_strength` / `texture` / `model` / `uv_scale`；
+//! - 材质带 `model` 的（水晶 10..=17 → `models/crystal_sentinel.glb` 的晶体双锥网格）直接
+//!   画真实 glb 网格（按 half_mm 等比装箱），不再画盒子；
+//! - 其余（地板 / 塔 / 梁 / 柱）画带 UV 的盒体，UV 按 `uv_scale` 平铺，贴真实 PNG；
+//! - 相机与视口 `OrbitCam` 完全一致（同 yaw/pitch/dist/target，垂直 fov 60°），
+//!   世界变换取 `Scene::world_transform`；背景像素 alpha=0，egui 的透视网格从空处透出；
+//! - 多线程按扫描带并行光栅化；只在相机 / 场景 / 视口尺寸变化时重渲，否则复用纹理。
+
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions};
+use serde::Deserialize;
+use trit_scene::{ComponentValue, EntityId, Scene};
+
+use crate::kernel_scene::OrbitCam;
+
+const Q30: f64 = 1_073_741_824.0;
+/// 近平面（毫米）：顶点在相机前方少于它整三角形丢弃（和视口原投影一致）。
+const NEAR_MM: f32 = 40.0;
+/// 垂直 fov 半角正切（tan 30°，和 OrbitCam::project 的 0.5773503 一致）。
+const TAN_HALF_FOV: f32 = 0.577_350_3;
+
+// 光照（世界空间；方向是「指向光源」的单位向量，模长≈1）。
+const KEY_DIR: [f32; 3] = [-0.38, 0.86, 0.34];
+const KEY_COL: [f32; 3] = [1.0, 0.95, 0.88];
+const FILL_DIR: [f32; 3] = [0.55, 0.30, -0.78];
+const FILL_COL: [f32; 3] = [0.55, 0.68, 0.95];
+/// 背侧暖色环境补光（从镜头这一侧补亮朝向镜头的 -X / -Z 面）。
+const BACK_DIR: [f32; 3] = [-0.62, 0.25, 0.74];
+const BACK_COL: [f32; 3] = [1.0, 0.86, 0.72];
+
+// ─────────────────────────── assets.json ───────────────────────────
+
+#[derive(Deserialize)]
+struct AssetsJson {
+    #[serde(default)]
+    textures: Vec<TexDef>,
+    #[serde(default)]
+    models: Vec<ModelDef>,
+    #[serde(default)]
+    materials: Vec<MatDef>,
+}
+
+#[derive(Deserialize)]
+struct TexDef {
+    id: u32,
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct ModelDef {
+    id: u32,
+    path: String,
+}
+
+fn d_base() -> [f32; 4] {
+    [0.8, 0.8, 0.8, 1.0]
+}
+fn d_zero3() -> [f32; 3] {
+    [0.0; 3]
+}
+fn d_zero() -> f32 {
+    0.0
+}
+fn d_uv() -> f32 {
+    1.0
+}
+
+#[derive(Deserialize, Clone)]
+struct MatDef {
+    asset: u32,
+    #[serde(default = "d_base")]
+    base_color: [f32; 4],
+    #[serde(default = "d_zero")]
+    metallic: f32,
+    #[serde(default = "d_zero")]
+    roughness: f32,
+    #[serde(default = "d_zero3")]
+    emissive: [f32; 3],
+    #[serde(default = "d_zero")]
+    emissive_strength: f32,
+    #[serde(default)]
+    texture: Option<u32>,
+    #[serde(default)]
+    model: Option<u32>,
+    #[serde(default = "d_uv")]
+    uv_scale: f32,
+}
+
+#[derive(Clone)]
+struct Material {
+    base: [f32; 3],
+    metallic: f32,
+    roughness: f32,
+    emissive: [f32; 3],
+    emissive_strength: f32,
+    texture: Option<u32>,
+    model: Option<u32>,
+    uv_scale: f32,
+}
+
+impl Material {
+    fn from_def(d: &MatDef) -> Self {
+        Self {
+            base: [d.base_color[0], d.base_color[1], d.base_color[2]],
+            metallic: d.metallic,
+            roughness: d.roughness,
+            emissive: d.emissive,
+            emissive_strength: d.emissive_strength,
+            texture: d.texture,
+            model: d.model,
+            uv_scale: if d.uv_scale > 0.0 { d.uv_scale } else { 1.0 },
+        }
+    }
+}
+
+/// 没有 assets.json 时的兜底材质（和旧版视口色板同色系，但仍有真实光照）。
+fn fallback_material(asset: u32) -> Material {
+    let base = match asset {
+        1 => [0.50, 0.56, 0.64],
+        2 => [0.72, 0.66, 0.56],
+        10 => [0.15, 0.90, 1.0],
+        11 => [0.95, 0.25, 0.75],
+        12 => [1.0, 0.75, 0.20],
+        13 => [0.35, 1.0, 0.50],
+        14 => [1.0, 0.42, 0.18],
+        15 => [0.62, 0.35, 1.0],
+        16 => [0.20, 0.48, 1.0],
+        17 => [1.0, 0.35, 0.55],
+        _ => [0.62, 0.55, 0.45],
+    };
+    let glow = matches!(asset, 10..=17);
+    Material {
+        base,
+        metallic: if glow { 0.25 } else { 0.08 },
+        roughness: if glow { 0.2 } else { 0.82 },
+        emissive: if glow { base } else { [0.0; 3] },
+        emissive_strength: if glow { 0.9 } else { 0.0 },
+        texture: None,
+        model: None,
+        uv_scale: 1.0,
+    }
+}
+
+// ─────────────────────────── 贴图 ───────────────────────────
+
+fn srgb_to_lin(u: u8) -> f32 {
+    let x = u as f32 / 255.0;
+    if x <= 0.04045 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn srgb_lut() -> &'static [u8; 4096] {
+    static LUT: OnceLock<[u8; 4096]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut t = [0u8; 4096];
+        for (i, slot) in t.iter_mut().enumerate() {
+            let x = i as f32 / 4095.0;
+            let y = if x <= 0.003_130_8 {
+                12.92 * x
+            } else {
+                1.055 * x.powf(1.0 / 2.4) - 0.055
+            };
+            *slot = (y * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+        }
+        t
+    })
+}
+
+#[inline]
+fn lin_to_srgb8(x: f32) -> u8 {
+    let i = (x.clamp(0.0, 1.0) * 4095.0 + 0.5) as usize;
+    srgb_lut()[i.min(4095)]
+}
+
+#[derive(Clone)]
+struct TexImage {
+    w: usize,
+    h: usize,
+    /// 线性空间 RGB。
+    px: Vec<[f32; 3]>,
+}
+
+impl TexImage {
+    fn from_png(path: &Path) -> Option<Self> {
+        let bytes = std::fs::read(path).ok()?;
+        let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+        let (w, h) = img.dimensions();
+        let mut px = Vec::with_capacity((w * h) as usize);
+        for p in img.pixels() {
+            let [r, g, b, _] = p.0;
+            px.push([srgb_to_lin(r), srgb_to_lin(g), srgb_to_lin(b)]);
+        }
+        Some(Self {
+            w: w as usize,
+            h: h as usize,
+            px,
+        })
+    }
+
+    /// 双线性采样 + 重复平铺（uv 单位：1.0 = 一张贴图）。
+    #[inline]
+    fn sample(&self, u: f32, v: f32) -> [f32; 3] {
+        let w = self.w as f32;
+        let h = self.h as f32;
+        let x = u * w - 0.5;
+        let y = v * h - 0.5;
+        let x0 = x.floor();
+        let y0 = y.floor();
+        let fx = x - x0;
+        let fy = y - y0;
+        let ix0 = (x0 as i64).rem_euclid(self.w as i64) as usize;
+        let iy0 = (y0 as i64).rem_euclid(self.h as i64) as usize;
+        let ix1 = (ix0 + 1) % self.w;
+        let iy1 = (iy0 + 1) % self.h;
+        let c00 = self.px[iy0 * self.w + ix0];
+        let c10 = self.px[iy0 * self.w + ix1];
+        let c01 = self.px[iy1 * self.w + ix0];
+        let c11 = self.px[iy1 * self.w + ix1];
+        let mut out = [0.0f32; 3];
+        for k in 0..3 {
+            let a = c00[k] + (c10[k] - c00[k]) * fx;
+            let b = c01[k] + (c11[k] - c01[k]) * fx;
+            out[k] = a + (b - a) * fy;
+        }
+        out
+    }
+}
+
+// ─────────────────────────── GLB 网格 ───────────────────────────
+
+#[derive(Clone)]
+pub(crate) struct MeshData {
+    pub(crate) pos: Vec<[f32; 3]>,
+    pub(crate) nrm: Vec<[f32; 3]>,
+    pub(crate) uv: Vec<[f32; 2]>,
+    pub(crate) idx: Vec<u32>,
+    pub(crate) min: [f32; 3],
+    pub(crate) max: [f32; 3],
+}
+
+/// 从一个 accessor 取原始数据：(componentType, comps, count, stride, slice)。
+fn accessor_data<'a>(
+    j: &'a serde_json::Value,
+    bin: &'a [u8],
+    idx: usize,
+) -> Option<(u32, usize, usize, usize, &'a [u8])> {
+    let acc = j.get("accessors")?.get(idx)?;
+    let comp_type = acc.get("componentType")?.as_u64()? as u32;
+    let count = acc.get("count")?.as_u64()? as usize;
+    let comps = match acc.get("type")?.as_str()? {
+        "SCALAR" => 1,
+        "VEC2" => 2,
+        "VEC3" => 3,
+        "VEC4" => 4,
+        "MAT4" => 16,
+        _ => return None,
+    };
+    let bv_idx = acc.get("bufferView")?.as_u64()? as usize;
+    let bv = j.get("bufferViews")?.get(bv_idx)?;
+    let bv_off = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let acc_off = acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let size = match comp_type {
+        5120 | 5121 => 1usize,
+        5122 | 5123 => 2,
+        5125 | 5126 => 4,
+        _ => return None,
+    };
+    let comp_size = comps * size;
+    let bv_stride = bv.get("byteStride").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let stride = if bv_stride == 0 { comp_size } else { bv_stride };
+    if count == 0 {
+        return None;
+    }
+    let start = bv_off + acc_off;
+    let end = start + stride * (count - 1) + comp_size;
+    let slice = bin.get(start..end)?;
+    Some((comp_type, comps, count, stride, slice))
+}
+
+fn read_f32s<const N: usize>(
+    j: &serde_json::Value,
+    bin: &[u8],
+    idx: usize,
+) -> Option<Vec<[f32; N]>> {
+    let (ct, comps, count, stride, data) = accessor_data(j, bin, idx)?;
+    if comps != N || ct != 5126 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let base = i * stride;
+        let mut row = [0.0f32; N];
+        for (c, slot) in row.iter_mut().enumerate() {
+            let o = base + c * 4;
+            *slot = f32::from_le_bytes(data.get(o..o + 4)?.try_into().ok()?);
+        }
+        out.push(row);
+    }
+    Some(out)
+}
+
+fn read_indices(j: &serde_json::Value, bin: &[u8], idx: usize) -> Option<Vec<u32>> {
+    let (ct, comps, count, stride, data) = accessor_data(j, bin, idx)?;
+    if comps != 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let o = i * stride;
+        let v = match ct {
+            5121 => u32::from(*data.get(o)?),
+            5123 => u16::from_le_bytes(data.get(o..o + 2)?.try_into().ok()?) as u32,
+            5125 => u32::from_le_bytes(data.get(o..o + 4)?.try_into().ok()?),
+            _ => return None,
+        };
+        out.push(v);
+    }
+    Some(out)
+}
+
+/// 读 `.glb` 的第一个网格（POSITION / NORMAL / TEXCOORD_0 / indices），静止姿势，不蒙皮。
+pub(crate) fn load_glb_mesh(path: &Path) -> Option<MeshData> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
+        return None;
+    }
+    let mut off = 12usize;
+    let mut json: Option<serde_json::Value> = None;
+    let mut bin: Option<&[u8]> = None;
+    while off + 8 <= bytes.len() {
+        let len = u32::from_le_bytes(bytes.get(off..off + 4)?.try_into().ok()?) as usize;
+        let ty = bytes.get(off + 4..off + 8)?;
+        let data = bytes.get(off + 8..off + 8 + len)?;
+        if ty == b"JSON" {
+            json = serde_json::from_slice(data).ok();
+        } else if ty == b"BIN\0" {
+            bin = Some(data);
+        }
+        off += 8 + len;
+    }
+    let j = json?;
+    let bin = bin?;
+    let prim = j
+        .get("meshes")?
+        .as_array()?
+        .first()?
+        .get("primitives")?
+        .as_array()?
+        .first()?;
+    let attrs = prim.get("attributes")?;
+    let pos_acc = attrs.get("POSITION")?.as_u64()? as usize;
+    let pos = read_f32s::<3>(&j, bin, pos_acc)?;
+    let nrm_acc = attrs.get("NORMAL").and_then(|v| v.as_u64()).map(|v| v as usize);
+    let mut nrm = match nrm_acc {
+        Some(a) => read_f32s::<3>(&j, bin, a).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    if nrm.len() != pos.len() {
+        nrm = vec![[0.0, 1.0, 0.0]; pos.len()];
+    }
+    let uv_acc = attrs
+        .get("TEXCOORD_0")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize);
+    let mut uv = match uv_acc {
+        Some(a) => read_f32s::<2>(&j, bin, a).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    if uv.len() != pos.len() {
+        uv = vec![[0.0, 0.0]; pos.len()];
+    }
+    let idx = match prim.get("indices").and_then(|v| v.as_u64()) {
+        Some(a) => read_indices(&j, bin, a as usize)?,
+        None => (0..pos.len() as u32).collect(),
+    };
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for p in &pos {
+        for a in 0..3 {
+            min[a] = min[a].min(p[a]);
+            max[a] = max[a].max(p[a]);
+        }
+    }
+    Some(MeshData {
+        pos,
+        nrm,
+        uv,
+        idx,
+        min,
+        max,
+    })
+}
+
+/// 4×4 列主序矩阵（glTF 约定）。
+type M4 = [f32; 16];
+
+fn m4_identity() -> M4 {
+    [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+fn m4_mul(a: M4, b: M4) -> M4 {
+    let mut o = [0.0f32; 16];
+    for col in 0..4 {
+        for row in 0..4 {
+            let mut s = 0.0f32;
+            for k in 0..4 {
+                s += a[k * 4 + row] * b[col * 4 + k];
+            }
+            o[col * 4 + row] = s;
+        }
+    }
+    o
+}
+
+fn m4_point(m: M4, p: [f32; 3]) -> [f32; 3] {
+    [
+        m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+        m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+        m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+    ]
+}
+
+fn node_matrix(n: &serde_json::Value) -> M4 {
+    if let Some(arr) = n.get("matrix").and_then(|v| v.as_array()) {
+        if arr.len() == 16 {
+            let mut m = [0.0f32; 16];
+            for (i, slot) in m.iter_mut().enumerate() {
+                *slot = arr[i].as_f64().unwrap_or(0.0) as f32;
+            }
+            return m;
+        }
+    }
+    let q: Vec<f32> = n
+        .get("rotation")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            (0..4)
+                .map(|i| a.get(i).and_then(|x| x.as_f64()).unwrap_or(if i == 3 { 1.0 } else { 0.0 }) as f32)
+                .collect()
+        })
+        .unwrap_or_else(|| vec![0.0, 0.0, 0.0, 1.0]);
+    let s: Vec<f32> = n
+        .get("scale")
+        .and_then(|v| v.as_array())
+        .map(|a| (0..3).map(|i| a.get(i).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32).collect())
+        .unwrap_or_else(|| vec![1.0, 1.0, 1.0]);
+    let t: Vec<f32> = n
+        .get("translation")
+        .and_then(|v| v.as_array())
+        .map(|a| (0..3).map(|i| a.get(i).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32).collect())
+        .unwrap_or_else(|| vec![0.0, 0.0, 0.0]);
+    let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
+    let r = [
+        1.0 - 2.0 * (y * y + z * z),
+        2.0 * (x * y + z * w),
+        2.0 * (x * z - y * w),
+        2.0 * (x * y - z * w),
+        1.0 - 2.0 * (x * x + z * z),
+        2.0 * (y * z + x * w),
+        2.0 * (x * z + y * w),
+        2.0 * (y * z - x * w),
+        1.0 - 2.0 * (x * x + y * y),
+    ];
+    [
+        r[0] * s[0], r[1] * s[0], r[2] * s[0], 0.0,
+        r[3] * s[1], r[4] * s[1], r[5] * s[1], 0.0,
+        r[6] * s[2], r[7] * s[2], r[8] * s[2], 0.0,
+        t[0], t[1], t[2], 1.0,
+    ]
+}
+
+/// 读 `.glb` 的**整棵节点树**：合并所有网格/图元，应用节点平移/旋转/缩放，返回世界坐标顶点与三角形。
+/// 用于自定义舞台模型（人物/道具往往拆成多个网格并带节点变换，只取第一个网格会只剩一只鞋/一截头发）。
+pub(crate) fn load_glb_world_mesh(path: &Path) -> Option<(Vec<[f32; 3]>, Vec<[u32; 3]>)> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
+        return None;
+    }
+    let mut off = 12usize;
+    let mut json: Option<serde_json::Value> = None;
+    let mut bin: Option<&[u8]> = None;
+    while off + 8 <= bytes.len() {
+        let len = u32::from_le_bytes(bytes.get(off..off + 4)?.try_into().ok()?) as usize;
+        let ty = bytes.get(off + 4..off + 8)?;
+        let data = bytes.get(off + 8..off + 8 + len)?;
+        if ty == b"JSON" {
+            json = serde_json::from_slice(data).ok();
+        } else if ty == b"BIN\0" {
+            bin = Some(data);
+        }
+        off += 8 + len;
+    }
+    let j = json?;
+    let bin = bin?;
+    let nodes = j.get("nodes")?.as_array()?;
+    let mut stack: Vec<(usize, M4)> = Vec::new();
+    if let Some(scenes) = j.get("scenes").and_then(|v| v.as_array()) {
+        let si = j.get("scene").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        if let Some(sc) = scenes.get(si).or_else(|| scenes.first()) {
+            for r in sc.get("nodes").and_then(|v| v.as_array()).into_iter().flatten() {
+                if let Some(i) = r.as_u64() {
+                    stack.push((i as usize, m4_identity()));
+                }
+            }
+        }
+    }
+    if stack.is_empty() {
+        let mut child = vec![false; nodes.len()];
+        for n in nodes {
+            for c in n.get("children").and_then(|v| v.as_array()).into_iter().flatten() {
+                if let Some(i) = c.as_u64() {
+                    if let Some(b) = child.get_mut(i as usize) {
+                        *b = true;
+                    }
+                }
+            }
+        }
+        for (i, _) in nodes.iter().enumerate().filter(|(i, _)| !child[*i]) {
+            stack.push((i, m4_identity()));
+        }
+    }
+    let mut visited = vec![false; nodes.len()];
+    let mut out_v: Vec<[f32; 3]> = Vec::new();
+    let mut out_t: Vec<[u32; 3]> = Vec::new();
+    let mut guard = 0usize;
+    while let Some((ni, parent)) = stack.pop() {
+        guard += 1;
+        if guard > 100_000 || ni >= nodes.len() || visited[ni] {
+            continue;
+        }
+        visited[ni] = true;
+        let n = &nodes[ni];
+        let world = m4_mul(parent, node_matrix(n));
+        if let Some(mi) = n.get("mesh").and_then(|v| v.as_u64()).map(|v| v as usize) {
+            if let Some(mesh) = j.get("meshes").and_then(|v| v.as_array()).and_then(|a| a.get(mi)) {
+                for prim in mesh.get("primitives").and_then(|v| v.as_array()).into_iter().flatten() {
+                    let Some(attrs) = prim.get("attributes") else { continue };
+                    let Some(pa) = attrs.get("POSITION").and_then(|v| v.as_u64()) else { continue };
+                    let Some(pos) = read_f32s::<3>(&j, bin, pa as usize) else { continue };
+                    let idx = match prim.get("indices").and_then(|v| v.as_u64()) {
+                        Some(a) => match read_indices(&j, bin, a as usize) {
+                            Some(v) => v,
+                            None => continue,
+                        },
+                        None => (0..pos.len() as u32).collect(),
+                    };
+                    let npos = pos.len();
+                    let base = out_v.len() as u32;
+                    for p in pos {
+                        out_v.push(m4_point(world, p));
+                    }
+                    for ch in idx.chunks_exact(3) {
+                        let (a, b, c) = (ch[0] as usize, ch[1] as usize, ch[2] as usize);
+                        if a < npos && b < npos && c < npos {
+                            out_t.push([base + ch[0], base + ch[1], base + ch[2]]);
+                        }
+                    }
+                }
+            }
+        }
+        for c in n.get("children").and_then(|v| v.as_array()).into_iter().flatten() {
+            if let Some(i) = c.as_u64() {
+                stack.push((i as usize, world));
+            }
+        }
+    }
+    if out_v.is_empty() || out_t.is_empty() {
+        None
+    } else {
+        Some((out_v, out_t))
+    }
+}
+
+// ─────────────────────────── 渲染器 ───────────────────────────
+
+#[derive(Clone, PartialEq, Eq)]
+struct RenderKey {
+    w: u32,
+    h: u32,
+    cam: [u32; 6],
+    sig: u64,
+}
+
+#[derive(Clone)]
+struct MatLite {
+    base: [f32; 3],
+    metallic: f32,
+    roughness: f32,
+    emissive: [f32; 3],
+    emissive_strength: f32,
+    /// 索引到本次渲染的贴图表（None = 纯色）。
+    tex: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+struct RTri {
+    p: [[f32; 3]; 3],
+    n: [[f32; 3]; 3],
+    uv: [[f32; 2]; 3],
+    mat: u32,
+}
+
+#[derive(Clone, Copy)]
+struct SVert {
+    sx: f32,
+    sy: f32,
+    invz: f32,
+    /// 透视校正用：属性 / depth（uv2 + n3 + pos3 = 8 个）。
+    a: [f32; 8],
+}
+
+#[derive(Clone, Copy)]
+struct CVert {
+    cx: f32,
+    cy: f32,
+    cz: f32,
+    p: [f32; 3],
+    n: [f32; 3],
+    uv: [f32; 2],
+}
+
+#[derive(Clone, Copy)]
+struct PTri {
+    a: SVert,
+    b: SVert,
+    c: SVert,
+    /// 已乘 invz 的材质索引（0 号材质永远存在）。
+    mat: u32,
+    bbox: [i32; 4],
+}
+
+pub struct SceneRenderer {
+    assets_dir: Option<PathBuf>,
+    materials: HashMap<u32, Material>,
+    textures: HashMap<u32, TexImage>,
+    meshes: HashMap<u32, MeshData>,
+    tex: Option<TextureHandle>,
+    tex_size: [usize; 2],
+    cached_key: Option<RenderKey>,
+    serial: u32,
+    pub last_ms: f32,
+    pub last_tris: u32,
+    pub last_size: [u32; 2],
+}
+
+impl SceneRenderer {
+    pub fn new(assets_dir: Option<&Path>) -> Self {
+        let mut me = Self {
+            assets_dir: assets_dir.map(|p| p.to_path_buf()),
+            materials: HashMap::new(),
+            textures: HashMap::new(),
+            meshes: HashMap::new(),
+            tex: None,
+            tex_size: [0, 0],
+            cached_key: None,
+            serial: 0,
+            last_ms: 0.0,
+            last_tris: 0,
+            last_size: [0, 0],
+        };
+        me.load_assets();
+        me
+    }
+
+    fn load_assets(&mut self) {
+        let Some(dir) = self.assets_dir.clone() else {
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(dir.join("assets.json")) else {
+            return;
+        };
+        let Ok(parsed) = serde_json::from_str::<AssetsJson>(&text) else {
+            return;
+        };
+        for t in &parsed.textures {
+            if let Some(img) = TexImage::from_png(&dir.join(&t.path)) {
+                self.textures.insert(t.id, img);
+            }
+        }
+        for m in &parsed.models {
+            if let Some(mesh) = load_glb_mesh(&dir.join(&m.path)) {
+                self.meshes.insert(m.id, mesh);
+            }
+        }
+        for d in &parsed.materials {
+            self.materials.insert(d.asset, Material::from_def(d));
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn material_count(&self) -> usize {
+        self.materials.len()
+    }
+
+    #[allow(dead_code)]
+    pub fn texture_count(&self) -> usize {
+        self.textures.len()
+    }
+
+    #[allow(dead_code)]
+    pub fn mesh_count(&self) -> usize {
+        self.meshes.len()
+    }
+
+    /// 画到 `rect`：相机/场景/尺寸没变就复用上次的纹理，变了才重渲上传。
+    pub fn paint(
+        &mut self,
+        ctx: &egui::Context,
+        rect: Rect,
+        scene: &Scene,
+        cam: &OrbitCam,
+    ) -> Option<egui::TextureId> {
+        if rect.width() < 32.0 || rect.height() < 32.0 {
+            return None;
+        }
+        let ppp = ctx.pixels_per_point().max(0.5);
+        let want_w = (rect.width() * ppp).round().clamp(200.0, 1120.0) as u32;
+        let scale = want_w as f32 / (rect.width() * ppp).max(1.0);
+        let want_h = ((rect.height() * ppp * scale).round() as u32).clamp(120, 900);
+        let key = RenderKey {
+            w: want_w,
+            h: want_h,
+            cam: cam_key(cam),
+            sig: scene_sig(scene),
+        };
+        if self.cached_key.as_ref() != Some(&key) {
+            self.render_cache(ctx, scene, cam, want_w, want_h);
+            self.cached_key = Some(key);
+        }
+        self.tex.as_ref().map(|t| t.id())
+    }
+
+    fn render_cache(&mut self, ctx: &egui::Context, scene: &Scene, cam: &OrbitCam, w: u32, h: u32) {
+        let t0 = Instant::now();
+        let (rgba, tris) = self.render_pixels(scene, cam, w, h);
+        let img = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+        let size = [w as usize, h as usize];
+        if let Some(handle) = &mut self.tex {
+            if self.tex_size == size {
+                handle.set(img, TextureOptions::LINEAR);
+            } else {
+                self.serial = self.serial.wrapping_add(1);
+                self.tex = Some(ctx.load_texture(
+                    format!("scene-render-{}", self.serial),
+                    img,
+                    TextureOptions::LINEAR,
+                ));
+                self.tex_size = size;
+            }
+        } else {
+            self.serial = self.serial.wrapping_add(1);
+            self.tex = Some(ctx.load_texture(
+                format!("scene-render-{}", self.serial),
+                img,
+                TextureOptions::LINEAR,
+            ));
+            self.tex_size = size;
+        }
+        self.last_ms = t0.elapsed().as_secs_f32() * 1000.0;
+        self.last_tris = tris;
+        self.last_size = [w, h];
+    }
+
+    /// 渲染一帧，返回 RGBA8（直通 alpha：背景 0，几何 255）与三角形数。
+    pub fn render_pixels(&self, scene: &Scene, cam: &OrbitCam, w: u32, h: u32) -> (Vec<u8>, u32) {
+        self.render_pixels_subset(scene, None, cam, w, h)
+    }
+
+    /// 只渲染 `subset` 里的实体（`None` = 整个场景），其余管线与 `render_pixels` 完全一致：
+    /// 同样的真实材质 / glb 网格 / 三光源 / 自发光 / z-buffer。场景树缩略图用它把单个实体
+    /// （或它的子树）按真渲染现拍一张照片。
+    pub fn render_pixels_subset(
+        &self,
+        scene: &Scene,
+        subset: Option<&BTreeSet<EntityId>>,
+        cam: &OrbitCam,
+        w: u32,
+        h: u32,
+    ) -> (Vec<u8>, u32) {
+        let w = w.max(1);
+        let h = h.max(1);
+
+        // 本次渲染用到的贴图表（材质里存下标，热路径不做 HashMap 查找）。
+        let mut tex_list: Vec<&TexImage> = Vec::new();
+        let mut tex_index: HashMap<u32, usize> = HashMap::new();
+        for tid in [1u32, 2, 3] {
+            if let Some(t) = self.textures.get(&tid) {
+                tex_index.insert(tid, tex_list.len());
+                tex_list.push(t);
+            }
+        }
+        for (tid, t) in &self.textures {
+            if !tex_index.contains_key(tid) {
+                tex_index.insert(*tid, tex_list.len());
+                tex_list.push(t);
+            }
+        }
+
+        // 1) 场景 → 世界空间三角形（真实网格 / 贴图盒体）。
+        let mut mats: Vec<MatLite> = vec![MatLite {
+            base: [0.5, 0.5, 0.5],
+            metallic: 0.0,
+            roughness: 0.8,
+            emissive: [0.0; 3],
+            emissive_strength: 0.0,
+            tex: None,
+        }];
+        let mut mat_cache: HashMap<u32, u32> = HashMap::new();
+        let mut tris: Vec<RTri> = Vec::new();
+
+        for id in scene.entities() {
+            if let Some(set) = subset {
+                if !set.contains(&id) {
+                    continue;
+                }
+            }
+            let Some(ent) = scene.entity(id) else { continue };
+            if !ent.visible().unwrap_or(true) {
+                continue;
+            }
+            let asset = match ent.component("render.asset") {
+                Some(ComponentValue::Int(v)) if *v > 0 => *v as u32,
+                _ => continue,
+            };
+            let mat = mat_cache.get(&asset).copied().unwrap_or_else(|| {
+                let m = self
+                    .materials
+                    .get(&asset)
+                    .cloned()
+                    .unwrap_or_else(|| fallback_material(asset));
+                let lite = MatLite {
+                    base: m.base,
+                    metallic: m.metallic,
+                    roughness: m.roughness,
+                    emissive: m.emissive,
+                    emissive_strength: m.emissive_strength,
+                    tex: m.texture.and_then(|tid| tex_index.get(&tid).copied()),
+                };
+                mats.push(lite);
+                let idx = (mats.len() - 1) as u32;
+                mat_cache.insert(asset, idx);
+                idx
+            });
+            let Ok(aff) = scene.world_transform(id) else { continue };
+            let half = match ent.component("render.half_mm") {
+                Some(ComponentValue::Vec3i(v)) if v.iter().all(|a| *a > 0) => {
+                    [v[0] as f32, v[1] as f32, v[2] as f32]
+                }
+                _ => [500.0, 500.0, 500.0],
+            };
+            // 世界基向量列（mm）：world = t + Σ B[axis]·local[axis]。
+            let mut b = [[0.0f32; 3]; 3];
+            for axis in 0..3 {
+                for row in 0..3 {
+                    b[axis][row] = aff.linear[row][axis] as f32 / Q30 as f32;
+                }
+            }
+            let t = [
+                aff.translation[0] as f32,
+                aff.translation[1] as f32,
+                aff.translation[2] as f32,
+            ];
+            // 旋转列 = B 列归一化。
+            let mut r = [[0.0f32; 3]; 3];
+            for axis in 0..3 {
+                let len = (b[axis][0] * b[axis][0]
+                    + b[axis][1] * b[axis][1]
+                    + b[axis][2] * b[axis][2])
+                    .sqrt()
+                    .max(1e-9);
+                for row in 0..3 {
+                    r[axis][row] = b[axis][row] / len;
+                }
+            }
+            let xform = |v: [f32; 3]| -> [f32; 3] {
+                let mut o = t;
+                for axis in 0..3 {
+                    for row in 0..3 {
+                        o[row] += b[axis][row] * v[axis];
+                    }
+                }
+                o
+            };
+            let rot = |n: [f32; 3]| -> [f32; 3] {
+                let mut o = [0.0f32; 3];
+                for axis in 0..3 {
+                    for row in 0..3 {
+                        o[row] += r[axis][row] * n[axis];
+                    }
+                }
+                o
+            };
+            let real = self.materials.get(&asset).cloned();
+            let uv_scale = real.as_ref().map(|m| m.uv_scale).unwrap_or(1.0);
+            let model_id = real.as_ref().and_then(|m| m.model);
+            if let Some(mesh) = model_id.and_then(|mid| self.meshes.get(&mid)) {
+                // 真实 glb 网格：按 half_mm 等比装箱。
+                let fit = (0..3)
+                    .map(|a| {
+                        let ext = mesh.min[a]
+                            .abs()
+                            .max(mesh.max[a].abs())
+                            .max(1e-6);
+                        half[a] / ext
+                    })
+                    .fold(f32::INFINITY, f32::min);
+                let mut i = 0usize;
+                while i + 2 < mesh.idx.len() {
+                    let mut tri = RTri {
+                        p: [[0.0; 3]; 3],
+                        n: [[0.0; 3]; 3],
+                        uv: [[0.0; 2]; 3],
+                        mat,
+                    };
+                    let mut ok = true;
+                    for k in 0..3 {
+                        let vi = mesh.idx[i + k] as usize;
+                        let (Some(p), Some(nm), Some(uv)) =
+                            (mesh.pos.get(vi), mesh.nrm.get(vi), mesh.uv.get(vi))
+                        else {
+                            ok = false;
+                            break;
+                        };
+                        tri.p[k] = xform([p[0] * fit, p[1] * fit, p[2] * fit]);
+                        tri.n[k] = rot(*nm);
+                        tri.uv[k] = [uv[0] * uv_scale, uv[1] * uv_scale];
+                    }
+                    if ok {
+                        tris.push(tri);
+                    }
+                    i += 3;
+                }
+                continue;
+            }
+            // 盒体：6 面 × 2 三角形，UV 按 uv_scale 平铺。
+            for face in 0..6 {
+                let na = face / 2;
+                let sign = if face % 2 == 0 { 1.0f32 } else { -1.0f32 };
+                let ta = (na + 1) % 3;
+                let tb = (na + 2) % 3;
+                let mut corners = [[0.0f32; 3]; 4];
+                let mut uvs = [[0.0f32; 2]; 4];
+                for (ci, (u, v)) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let mut local = [0.0f32; 3];
+                    local[na] = sign * half[na];
+                    local[ta] = (u * 2.0 - 1.0) * half[ta];
+                    local[tb] = (v * 2.0 - 1.0) * half[tb];
+                    corners[ci] = xform(local);
+                    uvs[ci] = [u * uv_scale, (1.0 - v) * uv_scale];
+                }
+                let mut n_local = [0.0f32; 3];
+                n_local[na] = sign;
+                let n_world = rot(n_local);
+                for (i0, i1, i2) in [(0usize, 1usize, 2usize), (0, 2, 3)] {
+                    tris.push(RTri {
+                        p: [corners[i0], corners[i1], corners[i2]],
+                        n: [n_world; 3],
+                        uv: [uvs[i0], uvs[i1], uvs[i2]],
+                        mat,
+                    });
+                }
+            }
+        }
+
+        // 2) 相机与投影（和 OrbitCam 同一套基与 fov）；做近平面裁剪，贴脸看大三角形也不会整块消失。
+        let (sy, cy) = cam.yaw.to_radians().sin_cos();
+        let (sp, cp) = cam.pitch.to_radians().sin_cos();
+        let right = [cy, 0.0, -sy];
+        let up = [-sp * sy, cp, -sp * cy];
+        let fwd = [cp * sy, sp, cp * cy];
+        let eye = [
+            cam.target[0] - fwd[0] * cam.dist,
+            cam.target[1] - fwd[1] * cam.dist,
+            cam.target[2] - fwd[2] * cam.dist,
+        ];
+        let wf = w as f32;
+        let hf = h as f32;
+        let aspect = (wf / hf).max(0.05);
+        let to_cam = |p: [f32; 3], n: [f32; 3], uv: [f32; 2]| -> CVert {
+            let rel = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
+            CVert {
+                cx: rel[0] * right[0] + rel[1] * right[1] + rel[2] * right[2],
+                cy: rel[0] * up[0] + rel[1] * up[1] + rel[2] * up[2],
+                cz: rel[0] * fwd[0] + rel[1] * fwd[1] + rel[2] * fwd[2],
+                p,
+                n,
+                uv,
+            }
+        };
+        let project = |v: &CVert| -> SVert {
+            let invz = 1.0 / v.cz;
+            let ndcx = v.cx / (v.cz * TAN_HALF_FOV * aspect);
+            let ndcy = v.cy / (v.cz * TAN_HALF_FOV);
+            SVert {
+                sx: (ndcx * 0.5 + 0.5) * wf,
+                sy: (0.5 - ndcy * 0.5) * hf,
+                invz,
+                a: [
+                    v.uv[0] * invz,
+                    v.uv[1] * invz,
+                    v.n[0] * invz,
+                    v.n[1] * invz,
+                    v.n[2] * invz,
+                    v.p[0] * invz,
+                    v.p[1] * invz,
+                    v.p[2] * invz,
+                ],
+            }
+        };
+        let lerp_c = |a: &CVert, b: &CVert, t: f32| -> CVert {
+            let m = |x: f32, y: f32| x + (y - x) * t;
+            let mut p = [0.0f32; 3];
+            let mut n = [0.0f32; 3];
+            let mut uv = [0.0f32; 2];
+            for k in 0..3 {
+                p[k] = m(a.p[k], b.p[k]);
+                n[k] = m(a.n[k], b.n[k]);
+            }
+            for k in 0..2 {
+                uv[k] = m(a.uv[k], b.uv[k]);
+            }
+            CVert {
+                cx: m(a.cx, b.cx),
+                cy: m(a.cy, b.cy),
+                cz: m(a.cz, b.cz),
+                p,
+                n,
+                uv,
+            }
+        };
+
+        let mut ptris: Vec<PTri> = Vec::with_capacity(tris.len());
+        for t in &tris {
+            let cv = [
+                to_cam(t.p[0], t.n[0], t.uv[0]),
+                to_cam(t.p[1], t.n[1], t.uv[1]),
+                to_cam(t.p[2], t.n[2], t.uv[2]),
+            ];
+            let inside = [
+                cv[0].cz >= NEAR_MM,
+                cv[1].cz >= NEAR_MM,
+                cv[2].cz >= NEAR_MM,
+            ];
+            if !inside[0] && !inside[1] && !inside[2] {
+                continue;
+            }
+            let mut poly: Vec<CVert> = Vec::with_capacity(4);
+            if inside[0] && inside[1] && inside[2] {
+                poly.extend_from_slice(&cv);
+            } else {
+                // Sutherland–Hodgman：沿近平面 cz=NEAR_MM 裁成凸多边形。
+                for k in 0..3 {
+                    let cur = &cv[k];
+                    let nxt = &cv[(k + 1) % 3];
+                    if inside[k] {
+                        poly.push(*cur);
+                    }
+                    if inside[k] != inside[(k + 1) % 3] {
+                        let denom = nxt.cz - cur.cz;
+                        if denom.abs() > 1e-6 {
+                            let tt = (NEAR_MM - cur.cz) / denom;
+                            poly.push(lerp_c(cur, nxt, tt.clamp(0.0, 1.0)));
+                        }
+                    }
+                }
+            }
+            if poly.len() < 3 {
+                continue;
+            }
+            for k in 1..poly.len() - 1 {
+                let a = project(&poly[0]);
+                let b = project(&poly[k]);
+                let c = project(&poly[k + 1]);
+                let minx = a.sx.min(b.sx).min(c.sx).floor() as i32 - 1;
+                let maxx = a.sx.max(b.sx).max(c.sx).ceil() as i32 + 1;
+                let miny = a.sy.min(b.sy).min(c.sy).floor() as i32 - 1;
+                let maxy = a.sy.max(b.sy).max(c.sy).ceil() as i32 + 1;
+                if maxx < 0 || maxy < 0 || minx >= w as i32 || miny >= h as i32 {
+                    continue;
+                }
+                let bbox = [
+                    minx.max(0),
+                    miny.max(0),
+                    maxx.min(w as i32 - 1),
+                    maxy.min(h as i32 - 1),
+                ];
+                if bbox[0] > bbox[2] || bbox[1] > bbox[3] {
+                    continue;
+                }
+                let area = (b.sx - a.sx) * (c.sy - a.sy) - (b.sy - a.sy) * (c.sx - a.sx);
+                if area.abs() < 0.05 {
+                    continue;
+                }
+                ptris.push(PTri {
+                    a,
+                    b,
+                    c,
+                    mat: t.mat,
+                    bbox,
+                });
+            }
+        }        // 按 bbox 最小 y 排序：扫描带可以提前 break（小优化，不改变结果）。
+        ptris.sort_by_key(|p| p.bbox[1]);
+
+        // 3) 多线程按扫描带光栅化。
+        let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+        let mut depth = vec![0.0f32; (w as usize) * (h as usize)];
+        let n_threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 8);
+        let bands = n_threads.min(h as usize).max(1);
+        let band_rows = (h as usize + bands - 1) / bands;
+        let ctx = RasterCtx {
+            w: w as i32,
+            h: h as i32,
+            eye,
+            tris: &ptris,
+            mats: &mats,
+            texs: &tex_list,
+        };
+        std::thread::scope(|scope| {
+            let color_chunks = rgba.chunks_mut(band_rows * (w as usize) * 4);
+            let depth_chunks = depth.chunks_mut(band_rows * (w as usize));
+            for (bi, (cb, db)) in color_chunks.zip(depth_chunks).enumerate() {
+                let y0 = bi * band_rows;
+                scope.spawn(move || ctx.raster_band(y0, cb, db));
+            }
+        });
+
+        (rgba, ptris.len() as u32)
+    }
+}
+
+fn cam_key(cam: &OrbitCam) -> [u32; 6] {
+    [
+        cam.yaw.to_bits(),
+        cam.pitch.to_bits(),
+        cam.dist.to_bits(),
+        cam.target[0].to_bits(),
+        cam.target[1].to_bits(),
+        cam.target[2].to_bits(),
+    ]
+}
+
+/// 场景指纹：任何实体可见性 / render.asset / half_mm / 世界变换变了都要重渲。
+fn scene_sig(scene: &Scene) -> u64 {
+    let mut h = DefaultHasher::new();
+    let ents = scene.entities();
+    ents.len().hash(&mut h);
+    for id in ents {
+        id.get().hash(&mut h);
+        if let Some(ent) = scene.entity(id) {
+            ent.visible().unwrap_or(true).hash(&mut h);
+            let asset = match ent.component("render.asset") {
+                Some(ComponentValue::Int(v)) => *v,
+                _ => 0,
+            };
+            asset.hash(&mut h);
+            if let Some(ComponentValue::Vec3i(v)) = ent.component("render.half_mm") {
+                for x in v {
+                    (*x as f32).to_bits().hash(&mut h);
+                }
+            }
+        }
+        if let Ok(aff) = scene.world_transform(id) {
+            for v in aff.translation {
+                v.hash(&mut h);
+            }
+            for row in aff.linear {
+                for v in row {
+                    v.hash(&mut h);
+                }
+            }
+        }
+    }
+    h.finish()
+}
+
+#[derive(Clone, Copy)]
+struct RasterCtx<'a> {
+    w: i32,
+    h: i32,
+    eye: [f32; 3],
+    tris: &'a [PTri],
+    mats: &'a [MatLite],
+    texs: &'a [&'a TexImage],
+}
+
+impl RasterCtx<'_> {
+    fn raster_band(&self, y0: usize, color_band: &mut [u8], depth_band: &mut [f32]) {
+        let w = self.w;
+        let rows = depth_band.len() / w as usize;
+        let y_start = y0 as i32;
+        let y_end = (y0 + rows) as i32 - 1;
+        for t in self.tris {
+            if t.bbox[1] > y_end {
+                break;
+            }
+            if t.bbox[3] < y_start {
+                continue;
+            }
+            let ys = t.bbox[1].max(y_start);
+            let ye = t.bbox[3].min(y_end);
+            let mat = &self.mats[t.mat as usize];
+            let tex = mat.tex.map(|i| self.texs[i]);
+            let (a, b, c) = (t.a, t.b, t.c);
+            let area = (b.sx - a.sx) * (c.sy - a.sy) - (b.sy - a.sy) * (c.sx - a.sx);
+            let inv_area = 1.0 / area;
+            for py in ys..=ye {
+                let fy = py as f32 + 0.5;
+                let row = (py - y_start) as usize;
+                let drow = &mut depth_band[row * w as usize..(row + 1) * w as usize];
+                let crow = &mut color_band[row * w as usize * 4..(row + 1) * w as usize * 4];
+                let fx0 = t.bbox[0] as f32 + 0.5;
+                for px in t.bbox[0]..=t.bbox[2] {
+                    let fx = px as f32 + 0.5;
+                    let w0 = ((b.sx - fx) * (c.sy - fy) - (b.sy - fy) * (c.sx - fx)) * inv_area;
+                    let w1 = ((c.sx - fx) * (a.sy - fy) - (c.sy - fy) * (a.sx - fx)) * inv_area;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                        continue;
+                    }
+                    let _ = fx0;
+                    let invz = w0 * a.invz + w1 * b.invz + w2 * c.invz;
+                    let xi = px as usize;
+                    if invz <= drow[xi] {
+                        continue;
+                    }
+                    drow[xi] = invz;
+                    let z = 1.0 / invz;
+                    // 透视校正插值属性。
+                    let mut att = [0.0f32; 8];
+                    for k in 0..8 {
+                        att[k] = (w0 * a.a[k] + w1 * b.a[k] + w2 * c.a[k]) * z;
+                    }
+                    let uv = [att[0], att[1]];
+                    let n = [att[2], att[3], att[4]];
+                    let pos = [att[5], att[6], att[7]];
+                    let col = shade(mat, tex, uv, n, pos, self.eye);
+                    let o = px as usize * 4;
+                    crow[o] = lin_to_srgb8(col[0]);
+                    crow[o + 1] = lin_to_srgb8(col[1]);
+                    crow[o + 2] = lin_to_srgb8(col[2]);
+                    crow[o + 3] = 255;
+                }
+            }
+        }
+        // 其余未覆盖像素 alpha 由 rgba 初始化为 0 保证。
+        let _ = self.h;
+    }
+}
+
+#[inline]
+fn shade(
+    mat: &MatLite,
+    tex: Option<&TexImage>,
+    uv: [f32; 2],
+    n: [f32; 3],
+    pos: [f32; 3],
+    eye: [f32; 3],
+) -> [f32; 3] {
+    let nl = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
+    let nn = [n[0] / nl, n[1] / nl, n[2] / nl];
+    let mut base = mat.base;
+    if let Some(t) = tex {
+        let c = t.sample(uv[0], uv[1]);
+        base = [base[0] * c[0], base[1] * c[1], base[2] * c[2]];
+    }
+    let dk = (nn[0] * KEY_DIR[0] + nn[1] * KEY_DIR[1] + nn[2] * KEY_DIR[2]).max(0.0);
+    let df = (nn[0] * FILL_DIR[0] + nn[1] * FILL_DIR[1] + nn[2] * FILL_DIR[2]).max(0.0);
+    let db = (nn[0] * BACK_DIR[0] + nn[1] * BACK_DIR[1] + nn[2] * BACK_DIR[2]).max(0.0);
+    let g = 0.5 - 0.5 * nn[1];
+    let amb = [0.27 + 0.05 * g, 0.265 + 0.04 * g, 0.26 + 0.03 * g];
+
+    let mut out = [0.0f32; 3];
+    for k in 0..3 {
+        let light = amb[k] + KEY_COL[k] * dk * 1.05 + FILL_COL[k] * df * 0.35 + BACK_COL[k] * db * 0.34;
+        out[k] = base[k] * light + mat.emissive[k] * mat.emissive_strength * 0.85;
+    }
+
+    // 关键词高光（Blinn-Phong，粗糙度越高越散、越弱）。
+    let vx = eye[0] - pos[0];
+    let vy = eye[1] - pos[1];
+    let vz = eye[2] - pos[2];
+    let vl = (vx * vx + vy * vy + vz * vz).sqrt().max(1e-6);
+    let half_vec = [
+        (KEY_DIR[0] + vx / vl) * 0.5,
+        (KEY_DIR[1] + vy / vl) * 0.5,
+        (KEY_DIR[2] + vz / vl) * 0.5,
+    ];
+    let hl = (half_vec[0] * half_vec[0] + half_vec[1] * half_vec[1] + half_vec[2] * half_vec[2])
+        .sqrt()
+        .max(1e-6);
+    let ndh = ((nn[0] * half_vec[0] + nn[1] * half_vec[1] + nn[2] * half_vec[2]) / hl).max(0.0);
+    let shin = 2.0 + (1.0 - mat.roughness).powi(2) * 220.0;
+    let spec = ndh.powf(shin) * dk * (0.10 + mat.metallic * 0.70) * 0.9;
+    for k in 0..3 {
+        out[k] += spec * KEY_COL[k];
+    }
+    out
+}
+
+/// 平滑色调映射（线性 → 显示前压一下高光，避免自发光水晶直接爆成纯白）。
+#[allow(dead_code)]
+fn tonemap(x: f32) -> f32 {
+    let x = x.max(0.0);
+    x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14)
+}
+
+#[allow(dead_code)]
+fn color32(c: [f32; 3]) -> Color32 {
+    Color32::from_rgb(lin_to_srgb8(c[0]), lin_to_srgb8(c[1]), lin_to_srgb8(c[2]))
+}
+
+#[allow(dead_code)]
+fn paint_marker(painter: &egui::Painter, p: Pos2, col: Color32) {
+    painter.circle_filled(p, 3.0, col);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trit_editor::SceneEditCommand;
+
+    fn assets_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets")
+    }
+
+    #[test]
+    fn loads_real_assets_json_textures_and_glb_mesh() {
+        let r = SceneRenderer::new(Some(&assets_dir()));
+        assert_eq!(r.material_count(), 10, "assets.json 应有 10 个材质（1,2,10..=17）");
+        assert!(r.textures.contains_key(&1) && r.textures.contains_key(&2) && r.textures.contains_key(&3));
+        let mesh = r.meshes.get(&1).expect("应载入 models/crystal_sentinel.glb");
+        assert_eq!(mesh.pos.len(), 6);
+        assert_eq!(mesh.idx.len(), 24);
+        assert!((mesh.max[1] - 0.3).abs() < 1e-4, "glb 晶锥半高 0.3：{:?}", mesh.max);
+        let m = &r.materials[&10];
+        assert!(m.model == Some(1) && m.texture == Some(3) && m.emissive_strength > 1.0);
+        let floor = &r.materials[&1];
+        assert_eq!(floor.texture, Some(1));
+        assert!((floor.uv_scale - 8.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn renders_real_scene_with_coverage_and_emissive_crystals() {
+        let src = assets_dir().join("scenes/crystal_slice.scene");
+        let k = crate::kernel_scene::open_for_test(&src).expect("打开真实场景");
+        let r = SceneRenderer::new(Some(&assets_dir()));
+        // 靠近看水晶（默认 60 m 距离下 180 mm 水晶只有 1 px 高）。
+        let mut cam = k.cam;
+        cam.dist = 18_000.0;
+        let (rgba, tris) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        assert_eq!(rgba.len(), 320 * 220 * 4);
+        assert!(tris > 100, "应生成上百个三角形，实际 {tris}");
+        let mut covered = 0usize;
+        let mut bright_cyan = 0usize;
+        let mut colors = std::collections::HashSet::new();
+        for px in rgba.chunks_exact(4) {
+            if px[3] > 0 {
+                covered += 1;
+                if px[2] > 180 && px[1] > 150 && px[0] < 190 {
+                    bright_cyan += 1;
+                }
+                colors.insert([px[0], px[1], px[2]]);
+            }
+        }
+        let total = 320 * 220;
+        assert!(covered > total / 6, "场景应覆盖至少 1/6 画面，实际 {covered}/{total}");
+        assert!(covered < total, "背景应保持透明（alpha=0），不能铺满");
+        assert!(colors.len() > 60, "应有丰富明暗与贴图颜色，实际只有 {} 种", colors.len());
+        assert!(bright_cyan >= 20, "自发光水晶应出现亮青色像素，实际 {bright_cyan}");
+    }
+
+    #[test]
+    fn render_key_changes_with_camera_and_scene_edit() {
+        let src = assets_dir().join("scenes/crystal_slice.scene");
+        let mut k = crate::kernel_scene::open_for_test(&src).expect("打开真实场景");
+        let s0 = scene_sig(k.doc.scene());
+        let c0 = cam_key(&k.cam);
+        let mut cam = k.cam;
+        cam.yaw += 5.0;
+        assert_ne!(cam_key(&cam), c0);
+        // 改一个实体的 Transform → 场景指纹变
+        let id = k.doc.scene().entities()[0];
+        let mut tr = k.doc.scene().transform(id).unwrap();
+        tr.translation_mm[0] += 500;
+        k.doc
+            .apply(SceneEditCommand::SetTransform {
+                entity: id,
+                transform: tr,
+            })
+            .unwrap();
+        assert_ne!(scene_sig(k.doc.scene()), s0);
+    }
+}

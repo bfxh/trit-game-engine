@@ -1,0 +1,10 @@
+[package]
+name = "ui-kit"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+egui.workspace = true
+eframe.workspace = true
+serde.workspace = true
+toml.workspace = true

@@ -1,0 +1,18 @@
+[workspace]
+members = ["ui-kit", "editor-core", "editor-app", "gallery"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+egui = "0.31"
+eframe = "0.31"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+ui-kit = { path = "ui-kit" }
+editor-core = { path = "editor-core" }
+
+[profile.dev]
+opt-level = 1

@@ -1,0 +1,24 @@
+[package]
+name = "editor-app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+eframe.workspace = true
+egui.workspace = true
+ui-kit.workspace = true
+editor-core.workspace = true
+serde.workspace = true
+serde_json = "1"
+toml.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
+gif = "0.14"
+regex = "1"
+trit-editor = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-scene = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-anim = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+trit-assets = { git = "https://github.com/bfxh/trit-engine.git", rev = "273bbb1e233f6ff074062239992bcaa5d010d210" }
+
+[[bin]]
+name = "editor-app"
+path = "src/main.rs"

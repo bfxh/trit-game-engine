@@ -1,0 +1,212 @@
+{
+  "schema": "trit-animation 1",
+  "sequence": {
+    "fps": 30,
+    "duration_s": 8.0,
+    "playhead_s": 0.0,
+    "playing": false,
+    "looped": true,
+    "speed": 1.0,
+    "selected_clip": 1,
+    "tracks": [
+      {
+        "id": 4,
+        "name": "角色骨骼 · SentinelSway",
+        "kind": "skeleton",
+        "actor_id": 1,
+        "clips": [
+          {
+            "id": 1,
+            "name": "SentinelSway · 1",
+            "start_s": 0.0,
+            "duration_s": 1.8,
+            "kind": {
+              "type": "skeleton",
+              "actor_id": 1,
+              "clip_name": "SentinelSway",
+              "source_duration_s": 2.0
+            }
+          },
+          {
+            "id": 2,
+            "name": "SentinelSway · 2",
+            "start_s": 2.2,
+            "duration_s": 1.8,
+            "kind": {
+              "type": "skeleton",
+              "actor_id": 1,
+              "clip_name": "SentinelSway",
+              "source_duration_s": 2.0
+            }
+          },
+          {
+            "id": 3,
+            "name": "SentinelSway · 3",
+            "start_s": 4.4,
+            "duration_s": 1.8,
+            "kind": {
+              "type": "skeleton",
+              "actor_id": 1,
+              "clip_name": "SentinelSway",
+              "source_duration_s": 2.0
+            }
+          }
+        ]
+      },
+      {
+        "id": 6,
+        "name": "主角变换 · Transform",
+        "kind": "transform",
+        "actor_id": 1,
+        "clips": [
+          {
+            "id": 5,
+            "name": "主角移动/弹跳",
+            "start_s": 0.4,
+            "duration_s": 5.2,
+            "kind": {
+              "type": "transform",
+              "actor_id": 1,
+              "keys": [
+                {
+                  "time_s": 0.0,
+                  "position_mm": [
+                    0.0,
+                    1600.0,
+                    -6800.0
+                  ],
+                  "yaw_deg": -18.0,
+                  "scale": 1.5
+                },
+                {
+                  "time_s": 1.3,
+                  "position_mm": [
+                    0.0,
+                    1880.0,
+                    -6800.0
+                  ],
+                  "yaw_deg": 6.0,
+                  "scale": 1.6800001
+                },
+                {
+                  "time_s": 2.6,
+                  "position_mm": [
+                    620.0,
+                    1600.0,
+                    -6540.0
+                  ],
+                  "yaw_deg": 42.0,
+                  "scale": 1.5
+                },
+                {
+                  "time_s": 3.9,
+                  "position_mm": [
+                    -520.0,
+                    1720.0,
+                    -6920.0
+                  ],
+                  "yaw_deg": -32.0,
+                  "scale": 1.41
+                },
+                {
+                  "time_s": 5.2,
+                  "position_mm": [
+                    0.0,
+                    1600.0,
+                    -6800.0
+                  ],
+                  "yaw_deg": -18.0,
+                  "scale": 1.5
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "id": 8,
+        "name": "镜头环绕 · Camera",
+        "kind": "camera",
+        "actor_id": 1,
+        "clips": [
+          {
+            "id": 7,
+            "name": "环绕镜头 Orbit",
+            "start_s": 0.0,
+            "duration_s": 8.0,
+            "kind": {
+              "type": "camera",
+              "keys": [
+                {
+                  "time_s": 0.0,
+                  "camera": {
+                    "target_mm": [
+                      0.0,
+                      1600.0,
+                      -6800.0
+                    ],
+                    "yaw_deg": 0.0,
+                    "pitch_deg": 0.0,
+                    "distance_mm": 5200.0
+                  }
+                },
+                {
+                  "time_s": 2.4,
+                  "camera": {
+                    "target_mm": [
+                      0.0,
+                      1600.0,
+                      -6800.0
+                    ],
+                    "yaw_deg": 34.0,
+                    "pitch_deg": -12.0,
+                    "distance_mm": 5700.0
+                  }
+                },
+                {
+                  "time_s": 4.8,
+                  "camera": {
+                    "target_mm": [
+                      0.0,
+                      1600.0,
+                      -6800.0
+                    ],
+                    "yaw_deg": -26.0,
+                    "pitch_deg": -7.0,
+                    "distance_mm": 4700.0
+                  }
+                },
+                {
+                  "time_s": 6.4,
+                  "camera": {
+                    "target_mm": [
+                      0.0,
+                      1600.0,
+                      -6800.0
+                    ],
+                    "yaw_deg": 14.0,
+                    "pitch_deg": -9.0,
+                    "distance_mm": 5400.0
+                  }
+                },
+                {
+                  "time_s": 8.0,
+                  "camera": {
+                    "target_mm": [
+                      0.0,
+                      1600.0,
+                      -6800.0
+                    ],
+                    "yaw_deg": 0.0,
+                    "pitch_deg": 0.0,
+                    "distance_mm": 5200.0
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,44 @@
+# 主题 token —— 与《游戏引擎编辑器 UI 设计文档》第 9 章一致
+# 改这里，两个工作区与 UI 展览馆一起变。
+
+[color]
+# 第十三轮：默认主题从「石墨底 + 蓝 accent」换成「暖中性底 + 铜橙 accent」。
+# 原则：界面 chrome（底 / 描边 / 字 / 强调 / 选中 / 通道色）一律不用蓝；蓝只留给语义色
+# （舞台坐标轴 X 红 / Y 绿 / Z 蓝、vec3 输入的轴字母、色弱 Okabe-Ito 调色板里那两支）。
+bg_canvas_top = "#1B1611"
+bg_canvas_bottom = "#0D0A08"
+bg_panel_top = "#1D1814"
+bg_panel_bottom = "#14110E"
+bg_raised = "#262019"
+bg_hover = "#322A21"
+line = "rgba(255,240,222,0.07)"
+line_strong = "rgba(255,240,222,0.12)"
+text_1 = "#F2EBE1"
+text_2 = "#AEA394"
+text_3 = "#7A6F62"
+accent = "#E5943F"
+accent_pressed = "#C2762F"
+ok = "#7FD98F"
+warn = "#F5BC52"
+err = "#F47A6E"
+running = "#7FD98F"
+paused = "#F5BC52"
+
+[radius]
+control = 4
+card = 8
+glass = 18
+
+[glass]
+blur_px = 24.0
+saturate = 1.6
+tint = "rgba(28,21,15,0.40)"
+rim_top = "rgba(255,238,214,0.22)"
+refract_px = 8.0
+refract_band_px = 14.0
+
+[motion]
+fast_ms = 120
+normal_ms = 200
+spring_stiffness = 380.0
+spring_damping = 30.0

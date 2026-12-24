@@ -1,0 +1,230 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "handcrafted sample for editor-ui (round 11)"
+ },
+ "scene": 0,
+ "scenes": [
+  {
+   "name": "三脚机甲",
+   "nodes": [
+    0
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "name": "机身 Hull",
+   "translation": [
+    0,
+    100,
+    0
+   ],
+   "children": [
+    1,
+    2,
+    6,
+    10,
+    14
+   ]
+  },
+  {
+   "name": "传感器头 Sensor",
+   "translation": [
+    0,
+    40,
+    16
+   ],
+   "rotation": [
+    -0.15643,
+    0,
+    0,
+    0.98769
+   ]
+  },
+  {
+   "name": "前腿 · 髋",
+   "translation": [
+    18,
+    -10,
+    14
+   ],
+   "children": [
+    3
+   ]
+  },
+  {
+   "name": "前腿 · 大腿",
+   "translation": [
+    14,
+    -34,
+    8
+   ],
+   "rotation": [
+    -0.19081,
+    0,
+    0,
+    0.98163
+   ],
+   "children": [
+    4
+   ]
+  },
+  {
+   "name": "前腿 · 小腿",
+   "translation": [
+    0,
+    -38,
+    4
+   ],
+   "rotation": [
+    0.37461,
+    0,
+    0,
+    0.92718
+   ],
+   "children": [
+    5
+   ]
+  },
+  {
+   "name": "前腿 · 足端",
+   "translation": [
+    0,
+    -30,
+    2
+   ]
+  },
+  {
+   "name": "左后腿 · 髋",
+   "translation": [
+    -16,
+    -10,
+    -16
+   ],
+   "children": [
+    7
+   ]
+  },
+  {
+   "name": "左后腿 · 大腿",
+   "translation": [
+    -14,
+    -34,
+    -10
+   ],
+   "rotation": [
+    0,
+    -0.13917,
+    0,
+    0.99027
+   ],
+   "children": [
+    8
+   ]
+  },
+  {
+   "name": "左后腿 · 小腿",
+   "translation": [
+    0,
+    -38,
+    -4
+   ],
+   "rotation": [
+    0.30902,
+    0,
+    0,
+    0.95106
+   ],
+   "children": [
+    9
+   ]
+  },
+  {
+   "name": "左后腿 · 足端",
+   "translation": [
+    0,
+    -30,
+    -6
+   ]
+  },
+  {
+   "name": "右后腿 · 髋",
+   "translation": [
+    -14,
+    -8,
+    18
+   ],
+   "children": [
+    11
+   ]
+  },
+  {
+   "name": "右后腿 · 大腿",
+   "translation": [
+    -12,
+    -34,
+    8
+   ],
+   "rotation": [
+    -0.15643,
+    0,
+    0,
+    0.98769
+   ],
+   "children": [
+    12
+   ]
+  },
+  {
+   "name": "右后腿 · 小腿",
+   "translation": [
+    0,
+    -38,
+    4
+   ],
+   "rotation": [
+    0.34202,
+    0,
+    0,
+    0.93969
+   ],
+   "children": [
+    13
+   ]
+  },
+  {
+   "name": "右后腿 · 足端",
+   "translation": [
+    0,
+    -30,
+    4
+   ]
+  },
+  {
+   "name": "顶置转塔",
+   "translation": [
+    0,
+    24,
+    -10
+   ],
+   "children": [
+    15
+   ]
+  },
+  {
+   "name": "转塔 · 探测臂",
+   "translation": [
+    0,
+    22,
+    10
+   ],
+   "rotation": [
+    -0.20791,
+    0,
+    0,
+    0.97815
+   ]
+  }
+ ]
+}

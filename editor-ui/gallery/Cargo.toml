@@ -1,0 +1,13 @@
+[package]
+name = "gallery"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+eframe.workspace = true
+egui.workspace = true
+ui-kit.workspace = true
+
+[[bin]]
+name = "gallery"
+path = "src/main.rs"
