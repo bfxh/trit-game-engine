@@ -1,5 +1,19 @@
 # 更新日志
 
+## v0.79.0 — 2026-12-24
+
+### 第 82 轮：v0.78 收尾（地图生成 · 素材库路径登记 · .blend 头解析 · VFX 懒加载）
+- **程序化地图生成**：新增 `editor-core/src/mapgen.rs`：`MapStyle { 岛屿 / 大陆 / 山脉 / 群岛 }`、`MapGenParams { seed, size(16..=1024), octaves(1..=8), roughness, sea_level }` + `sanitized()`，值噪声 fbm / ridged 纯函数 `generate()`（同种子同结果）；`MapData::rgba()` 渲成水面 / 浅水 / 沙滩 / 草地 / 森林 / 岩石 / 雪 + 西北光山体阴影；单测 2 个（确定性 + 种子敏感、四风格形状与 RGBA）。
+- **场景右栏新增「地图生成」页（第 4 个内置页）**：`SCENE_TABS` 变为 物体属性 / 引擎约束 / 地图生成(Icon::Map) / 素材库；`draw_map_page` 自包含（参数 / 预览纹理 / 统计存 egui 临时数据，编辑器右栏与真实内核场景共用）：四风格 chip、种子 / 尺寸 / 倍频 / 起伏 / 海平面、160 内预览 + 陆地占比 / 高度范围、「换种子」、导出 PNG 到 `数据目录/maps/map_<风格>_<种子>_<尺寸>.png`。
+- **后端 CLI 加 `--backend mapgen [种子] [尺寸px] [风格] [out.png]`**：无窗口生成，风格接受 island / continents / mountains / archipelago 或中文名；默认 20261224 / 256 / island；输出尺寸 / 陆地占比 / 高度范围。
+- **素材库增加拖放之外的登记入口**：右栏素材库页新增路径输入框 +「登记路径」（支持回车），与拖放共用 `register_scanned()`（扫描 → 去重 → 写 `libraries.toml`），并内联显示成功 / 失败 / 已在列表提示；移除登记也改为页面内自包含。
+- **`.blend` 文件头解析**：`assetlib::parse_blend_header()` 读明文 `BLENDER` + 指针宽度（32/64 位）+ 端序 + 版本（405→4.05），并识别 zstd / gzip 包头；`AssetEntry.blend: Option<BlendInfo>`；素材库卡片与 chip tooltip 显示「scene.blend · Blender 4.05 · 64 位 · 小端」；压缩包 / 损坏头不误判；新增单测。
+- **GUI 特效库懒加载**：`VfxState::new_lazy()` 启动只带 8 套原生特效，`lib_loaded` + `ensure_lib_loaded()`（幂等）真正进入特效工作区 / 导出 / 打开命令面板 / 选中外部特效（`select(>=8)`、`select_by_key`、`select_by_query`）时才补全 2572 套外部特效；恢复工程仅在 `selected>=8` 或已有片段时全量加载，否则保持懒加载；`vfx_lib::effect_count_hint()` 只数 JSON key（不解析 4.7 MB）供设置页显示总数 2580（单测对齐 `lib().effects.len()`）。
+- **特效库规模（诚实边界）**：仍为 2580 套（2547 外部 + 25 着色器 + 8 原生），**没有**用换色 / 换动势 / 复制凑到 1 万+（用户明确要求去重、不要重复）；后续要冲规模只能用独立新素材重新做转换管线。
+- **验收**：`cargo test -p editor-core -p ui-kit -p editor-app --offline`：editor-core **47 passed**、ui-kit **3 passed**、editor-app **165 passed / 0 failed / 1 ignored**；`cargo check -p editor-app --tests --offline` 0 warning。新增单测：`mapgen::s82_*` ×2、`assetlib::s82_blend_header_*` ×1、`insp_pages::s82_*` ×2、`vfx::s82_vfx_lazy_*` ×2、`vfx_lib::s82_effect_count_hint_*` ×1。实拍 `shots/s82-01-scene-map.png`、`s82-02-scene-libs.png`、`s82-03-vfx.png`。CLI 实测四风格 PNG 输出（10% / 22% / 55% / 85% 陆地）。
+- **边界**：`.blend` 只解析文件头，不读场景内部；地图导出为 PNG 高度/地形上色图（未接入场景地形 mesh）；渲染部分本轮未动（下一步开始）。
+
+
 ## v0.78.0 — 2026-12-24
 
 ### 第 81 轮：引擎壳约束 · Blender 风格右栏 · 拖入素材库 · 前后端分离

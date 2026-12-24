@@ -31,12 +31,14 @@ fn print_help() {
     println!("  import <路径> [路径…]         扫描文件夹 / 文件并登记为外部素材库（libraries.toml）");
     println!("  libs                          列出已登记的外部素材库");
     println!("  check <名字> <组件数> <字段数> 按禁止上帝对象规则自检一个实体 / 脚本");
+    println!("  mapgen [种子] [尺寸px] [风格] [out.png]  程序化生成地图 PNG（island/continents/mountains/archipelago）");
     println!();
     println!("示例：");
     println!("  引擎编辑器.exe --backend stats");
     println!("  引擎编辑器.exe --backend search 火焰");
     println!("  引擎编辑器.exe --backend import D:\\assets\\mixamo_pack");
     println!("  引擎编辑器.exe --backend check 总控 15 24");
+    println!("  引擎编辑器.exe --backend mapgen 20261224 256 island D:\\tmp\\island.png");
 }
 
 /// 执行一条后端命令，返回进程退出码。
@@ -189,6 +191,59 @@ pub fn run(args: &[String]) -> i32 {
                     println!("⚠ {m}");
                 }
                 1
+            }
+        }
+        "mapgen" => {
+            use editor_core::mapgen::{self, MapGenParams, MapStyle};
+            let seed: u32 = args
+                .get(1)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(20261224);
+            let size: u32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(256);
+            let style_raw = args.get(3).map(|s| s.as_str()).unwrap_or("island");
+            let style = MapStyle::from_key(style_raw)
+                .or_else(|| MapStyle::ALL.iter().copied().find(|s| s.label() == style_raw))
+                .unwrap_or(MapStyle::Island);
+            let params = MapGenParams {
+                seed,
+                size,
+                style,
+                ..Default::default()
+            }
+            .sanitized();
+            let data = mapgen::generate(&params);
+            let rgba = data.rgba();
+            let out = args
+                .get(4)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    crate::persist::data_dir()
+                        .join("maps")
+                        .join(format!("map_{}_{}_{}.png", style.key(), params.seed, data.w))
+                });
+            if let Some(parent) = out.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            match image::save_buffer(&out, &rgba, data.w, data.h, image::ColorType::Rgba8) {
+                Ok(_) => {
+                    let (lo, hi) = data.range();
+                    println!(
+                        "已生成地图：{}（{}×{} · {} · 种子 {} · 陆地 {:.0}% · 高度 {:.2}–{:.2}）",
+                        out.display(),
+                        data.w,
+                        data.h,
+                        style.label(),
+                        params.seed,
+                        data.land_ratio() * 100.0,
+                        lo,
+                        hi
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("写出地图失败：{e}");
+                    1
+                }
             }
         }
         other => {

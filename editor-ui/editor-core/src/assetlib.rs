@@ -77,12 +77,102 @@ pub fn classify_ext(ext: &str) -> AssetKind {
     }
 }
 
+/// `.blend` 文件头信息（只读前 12 字节，不解析 DNA / 数据块）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlendInfo {
+    /// 版本号文本（如 "4.05" / "2.79"）；压缩或未知时为空。
+    pub version: String,
+    /// 指针位宽：32 或 64（未知 / 压缩时为 0）。
+    pub pointer_bits: u8,
+    pub big_endian: bool,
+    /// 压缩标识（"zstd" / "gzip" / 空 = 未压缩或未知）。
+    pub compressed: &'static str,
+    /// 是否读到了合法的 `BLENDER` 明文文件头。
+    pub header_ok: bool,
+}
+
+impl BlendInfo {
+    /// 一行给界面 / 提示用的描述。
+    pub fn summary(&self) -> String {
+        if self.header_ok {
+            format!(
+                "Blender {} · {} 位 · {}",
+                self.version,
+                self.pointer_bits,
+                if self.big_endian { "大端" } else { "小端" }
+            )
+        } else if !self.compressed.is_empty() {
+            format!(
+                "Blender 工程 · {} 压缩（看不到版本头；在 Blender 里导出 GLB 后可拖进场景）",
+                self.compressed
+            )
+        } else {
+            "Blender 工程（文件头未识别；可在 Blender 里导出 GLB 后拖进场景）".to_string()
+        }
+    }
+}
+
+/// 读取 `.blend` 文件头：`BLENDER` + 指针宽（`_`=32 / `-`=64）+ 端序（`v` 小端 / `V` 大端）+ 3 位版本号；
+/// 也识别 zstd / gzip 压缩魔数（Blender 3.x+ 默认 zstd，压缩后看不到版本头）。
+pub fn parse_blend_header(path: &Path) -> Option<BlendInfo> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut buf = [0u8; 12];
+    let n = f.read(&mut buf).ok()?;
+    if n < 4 {
+        return None;
+    }
+    if buf[..4] == [0x28, 0xB5, 0x2F, 0xFD] {
+        return Some(BlendInfo {
+            version: String::new(),
+            pointer_bits: 0,
+            big_endian: false,
+            compressed: "zstd",
+            header_ok: false,
+        });
+    }
+    if buf[..2] == [0x1F, 0x8B] {
+        return Some(BlendInfo {
+            version: String::new(),
+            pointer_bits: 0,
+            big_endian: false,
+            compressed: "gzip",
+            header_ok: false,
+        });
+    }
+    if n >= 12 && &buf[..7] == b"BLENDER" {
+        let pointer_bits = match buf[7] {
+            b'-' => 64,
+            b'_' => 32,
+            _ => 0,
+        };
+        let big_endian = buf[8] == b'V';
+        let ver = &buf[9..12];
+        let version = if ver.iter().all(|b| b.is_ascii_digit()) {
+            let num: u32 = ver.iter().fold(0u32, |a, b| a * 10 + (b - b'0') as u32);
+            format!("{}.{:02}", num / 100, num % 100)
+        } else {
+            String::new()
+        };
+        return Some(BlendInfo {
+            version,
+            pointer_bits,
+            big_endian,
+            compressed: "",
+            header_ok: true,
+        });
+    }
+    None
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssetEntry {
     /// 相对素材库根目录的路径（单文件库时就是文件名）。
     pub rel: String,
     pub kind: AssetKind,
     pub bytes: u64,
+    /// `.blend` 文件的前 12 字节头信息（其他类型为 None；读不到头也保留一个 header_ok=false 的说明）。
+    pub blend: Option<BlendInfo>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -225,7 +315,23 @@ fn push_file(
     lib.total_bytes += bytes;
     lib.counts[kind.idx()] += 1;
     if lib.entries.len() < MAX_ENTRIES {
-        lib.entries.push(AssetEntry { rel, kind, bytes });
+        let blend = if kind == AssetKind::Blender {
+            Some(parse_blend_header(abs).unwrap_or(BlendInfo {
+                version: String::new(),
+                pointer_bits: 0,
+                big_endian: false,
+                compressed: "",
+                header_ok: false,
+            }))
+        } else {
+            None
+        };
+        lib.entries.push(AssetEntry {
+            rel,
+            kind,
+            bytes,
+            blend,
+        });
     } else {
         lib.truncated = true;
     }
@@ -364,6 +470,70 @@ mod tests {
         assert!(!one.is_dir);
         assert_eq!(one.name, "hero.blend");
         assert_eq!(one.count(AssetKind::Blender), 1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn s82_blend_header_is_parsed_for_plain_and_compressed_files() {
+        let base = std::env::temp_dir().join(format!(
+            "trit_blendhdr_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        // 明文头：BLENDER - v 405（64 位 / 小端 / 4.05）
+        let mut plain = b"BLENDER-v405".to_vec();
+        plain.extend_from_slice(&[0u8; 32]);
+        std::fs::write(base.join("scene.blend"), &plain).unwrap();
+        // 32 位大端 2.79：BLENDER _ V 279
+        std::fs::write(base.join("legacy.blend"), b"BLENDER_V279xxxx").unwrap();
+        // zstd 魔数（Blender 3.x+ 默认压缩）
+        std::fs::write(base.join("packed.blend"), [0x28, 0xB5, 0x2F, 0xFD, 0, 0]).unwrap();
+        // gzip 魔数
+        std::fs::write(base.join("oldgz.blend"), [0x1F, 0x8B, 8, 0, 0, 0]).unwrap();
+        // 垃圾文件：头未识别但仍给出说明
+        std::fs::write(base.join("junk.blend"), b"not a blend file").unwrap();
+
+        let lib = scan_path(&base).unwrap();
+        assert_eq!(lib.count(AssetKind::Blender), 5);
+        let find = |rel: &str| {
+            lib.entries
+                .iter()
+                .find(|e| e.rel == rel)
+                .and_then(|e| e.blend.clone())
+                .unwrap()
+        };
+        let p = find("scene.blend");
+        assert!(p.header_ok);
+        assert_eq!(p.version, "4.05");
+        assert_eq!(p.pointer_bits, 64);
+        assert!(!p.big_endian);
+        assert!(p.summary().contains("Blender 4.05"));
+        assert!(p.summary().contains("64 位"));
+        let l = find("legacy.blend");
+        assert!(l.header_ok);
+        assert_eq!(l.version, "2.79");
+        assert_eq!(l.pointer_bits, 32);
+        assert!(l.big_endian);
+        assert!(l.summary().contains("大端"));
+        let z = find("packed.blend");
+        assert!(!z.header_ok);
+        assert_eq!(z.compressed, "zstd");
+        assert!(z.summary().contains("zstd"));
+        let g = find("oldgz.blend");
+        assert_eq!(g.compressed, "gzip");
+        assert!(g.summary().contains("gzip"));
+        let j = find("junk.blend");
+        assert!(!j.header_ok);
+        assert!(j.summary().contains("未识别") || j.summary().contains("未识别"));
+        // 非 .blend 条目不带头信息
+        std::fs::write(base.join("a.png"), [0u8; 4]).unwrap();
+        let lib2 = scan_path(&base).unwrap();
+        assert!(lib2.entries.iter().find(|e| e.rel == "a.png").unwrap().blend.is_none());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

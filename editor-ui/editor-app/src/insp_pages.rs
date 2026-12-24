@@ -2,6 +2,7 @@
 
 use crate::app::EditorApp;
 use editor_core::assetlib::{self, AssetKind, AssetLibrary, LibRegistry};
+use editor_core::mapgen::{self, MapGenParams, MapStyle};
 use editor_core::shell::{self, GameRules, ModuleLoad};
 use egui::{
     self, vec2, Align2, Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, Stroke,
@@ -12,8 +13,8 @@ use ui_kit::inspector::{Icon, InspectorState, Tab};
 use ui_kit::theme::{Colors, Theme};
 use ui_kit::widgets as w;
 
-/// 场景工作区右栏内置页签。
-pub const SCENE_TABS: [Tab; 3] = [
+/// 场景工作区右栏内置页签（v0.79.0：新增「地图」页）。
+pub const SCENE_TABS: [Tab; 4] = [
     Tab {
         icon: Icon::Cube,
         label: "物体属性",
@@ -21,6 +22,10 @@ pub const SCENE_TABS: [Tab; 3] = [
     Tab {
         icon: Icon::Shield,
         label: "引擎约束",
+    },
+    Tab {
+        icon: Icon::Map,
+        label: "地图生成",
     },
     Tab {
         icon: Icon::Folder,
@@ -270,29 +275,116 @@ pub fn draw_rules_page(
         });
 }
 
-/// 素材库页（独立函数：编辑器右栏与真实内核场景右栏共用）；返回要移除登记的路径。
-pub fn draw_libraries_page(ui: &mut Ui, theme: &Theme, libs: &[AssetLibrary]) -> Option<String> {
-        let mut remove: Option<String> = None;
-        page_scroll(ui, |ui| {
-            card(ui, theme, "外部素材库（像 Blender 一样拖进来）", Some("原位引用"), |ui| {
+/// 把扫描后的素材库登记进列表（去重）；`persist=true` 时同步写回 libraries.toml。
+/// 拖放、右栏「登记路径」、后端 `--backend import` 共用同一语义。
+pub fn register_scanned(
+    libs: &mut Vec<AssetLibrary>,
+    path: &std::path::Path,
+    persist: bool,
+) -> Result<String, String> {
+    let lib = assetlib::scan_path(path)?;
+    let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
+    let k = norm(&lib.path);
+    if libs.iter().any(|l| norm(&l.path) == k) {
+        return Ok(format!("素材库已在列表：{}", lib.name));
+    }
+    let msg = format!(
+        "已登记素材库「{}」：{} 个文件（{}）",
+        lib.name,
+        lib.total_files,
+        lib.summary()
+    );
+    libs.push(lib);
+    if persist {
+        save_asset_libs_list(libs);
+    }
+    Ok(msg)
+}
+
+/// 素材库页（独立函数：编辑器右栏与真实内核场景右栏共用）。
+/// 自己处理「登记路径」输入与移除登记（写回 libraries.toml），拖放之外也有一条可验证的入口。
+pub fn draw_libraries_page(ui: &mut Ui, theme: &Theme, libs: &mut Vec<AssetLibrary>) {
+    let input_id = egui::Id::new("trit_lib_import_input");
+    let msg_id = egui::Id::new("trit_lib_import_msg");
+    let mut input = ui
+        .ctx()
+        .data(|d| d.get_temp::<String>(input_id))
+        .unwrap_or_default();
+    let mut msg = ui
+        .ctx()
+        .data(|d| d.get_temp::<String>(msg_id))
+        .unwrap_or_default();
+    let mut remove: Option<String> = None;
+    page_scroll(ui, |ui| {
+        card(
+            ui,
+            theme,
+            "外部素材库（像 Blender 一样拖进来）",
+            Some("原位引用"),
+            |ui| {
                 insp::note(
                     ui,
                     theme,
-                    "把整个文件夹或单个文件直接拖进窗口即可登记：贴图 / 模型 / 特效 / 音频 / 着色器 / Blender 工程（.blend）都认。只登记路径不复制文件，登记表在数据目录 libraries.toml，后端 `--backend import <路径>` 也能登记。",
+                    "把整个文件夹或单个文件直接拖进窗口即可登记：贴图 / 模型 / 特效 / 音频 / 着色器 / Blender 工程（.blend）都认（.blend 会读文件头显示版本 / 位宽 / 压缩）。只登记路径不复制文件，登记表在数据目录 libraries.toml，后端 --backend import <路径> 也能登记。",
+                );
+            },
+        );
+        ui.add_space(8.0);
+        // 拖放之外的后备入口：粘贴路径登记（可自动化验证 / 不方便拖文件时用）
+        ui.horizontal_wrapped(|ui| {
+            ui.add_space(10.0);
+            let avail = ui.available_width();
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut input)
+                    .hint_text("粘贴或输入文件夹 / 文件路径…")
+                    .desired_width((avail - 92.0).max(120.0)),
+            );
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if w::chip(ui, theme, "登记路径", false).clicked() || enter {
+                let p = input.trim().to_string();
+                if p.is_empty() {
+                    msg = "先粘贴一个文件夹或文件路径".to_string();
+                } else {
+                    match register_scanned(libs, std::path::Path::new(&p), true) {
+                        Ok(m) => {
+                            msg = m;
+                            input.clear();
+                        }
+                        Err(e) => msg = format!("登记失败：{e}"),
+                    }
+                }
+            }
+        });
+        if !msg.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(10.0);
+                let col = if msg.contains("失败") || msg.contains("不可用") {
+                    theme.colors.err
+                } else {
+                    theme.colors.text_2
+                };
+                ui.add(
+                    egui::Label::new(RichText::new(&msg).size(11.0).color(col)).wrap(),
                 );
             });
-            ui.add_space(8.0);
-            if libs.is_empty() {
-                w::empty_hint(
-                    ui,
-                    theme,
-                    "还没有外部素材库",
-                    "把文件夹 / 文件拖进窗口松手 → 自动登记",
-                );
-                return;
-            }
-            for lib in libs {
-                card(ui, theme, &lib.name, Some(if lib.is_dir { "文件夹" } else { "文件" }), |ui| {
+        }
+        ui.add_space(8.0);
+        if libs.is_empty() {
+            w::empty_hint(
+                ui,
+                theme,
+                "还没有外部素材库",
+                "把文件夹 / 文件拖进窗口松手，或在上方粘贴路径点「登记路径」",
+            );
+            return;
+        }
+        for lib in libs.iter() {
+            card(
+                ui,
+                theme,
+                &lib.name,
+                Some(if lib.is_dir { "文件夹" } else { "文件" }),
+                |ui| {
                     if !lib.error.is_empty() {
                         ui.label(
                             RichText::new(format!("路径不可用：{}", lib.error))
@@ -323,6 +415,32 @@ pub fn draw_libraries_page(ui: &mut Ui, theme: &Theme, libs: &[AssetLibrary]) ->
                         )
                         .wrap(),
                     );
+                    // .blend 文件头摘要（版本 / 位宽 / 端序 / 压缩）
+                    let blends: Vec<&assetlib::AssetEntry> = lib
+                        .entries
+                        .iter()
+                        .filter(|e| e.kind == AssetKind::Blender)
+                        .take(4)
+                        .collect();
+                    if !blends.is_empty() {
+                        ui.add_space(2.0);
+                        for be in blends {
+                            let short = be.rel.rsplit('/').next().unwrap_or(&be.rel);
+                            let desc = be
+                                .blend
+                                .as_ref()
+                                .map(|b| b.summary())
+                                .unwrap_or_else(|| "Blender 工程".to_string());
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("{short} · {desc}"))
+                                        .size(10.0)
+                                        .color(theme.colors.text_3),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    }
                     if !lib.entries.is_empty() {
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
@@ -331,11 +449,12 @@ pub fn draw_libraries_page(ui: &mut Ui, theme: &Theme, libs: &[AssetLibrary]) ->
                                 let col = kind_color(e.kind, theme);
                                 let short = e.rel.rsplit('/').next().unwrap_or(&e.rel);
                                 let tip = if e.kind == AssetKind::Blender {
-                                    format!(
-                                        "{} · {:.1} KB\nBlender 工程（.blend）· 外部引用；在 Blender 里导出 GLB 后可拖进场景",
-                                        e.rel,
-                                        e.bytes as f32 / 1024.0
-                                    )
+                                    let head = e
+                                        .blend
+                                        .as_ref()
+                                        .map(|b| b.summary())
+                                        .unwrap_or_else(|| "Blender 工程".to_string());
+                                    format!("{} · {:.1} KB\n{}", e.rel, e.bytes as f32 / 1024.0, head)
                                 } else {
                                     format!(
                                         "{} · {} · {:.1} KB",
@@ -370,11 +489,197 @@ pub fn draw_libraries_page(ui: &mut Ui, theme: &Theme, libs: &[AssetLibrary]) ->
                     if w::danger_chip(ui, theme, "移除登记").clicked() {
                         remove = Some(lib.path.clone());
                     }
-                });
-                ui.add_space(8.0);
-            }
+                },
+            );
+            ui.add_space(8.0);
+        }
+    });
+    if let Some(p) = remove {
+        libs.retain(|l| l.path != p);
+        save_asset_libs_list(libs);
+        msg = format!("已移除素材库登记：{p}");
+    }
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(input_id, input);
+        d.insert_temp(msg_id, msg);
+    });
+}
+
+/// 右栏「地图生成」页（v0.79.0，场景工作区内置页）：
+/// 参数 / 预览纹理 / 上次结果都放在 egui 临时数据里（不落工程、不依赖 EditorApp 字段），
+/// 约束页 / 素材库页一样能被真实内核场景与旧 demo 右栏共用。
+/// 返回要显示的 Toast（导出成功/失败时）。
+pub fn draw_map_page(ui: &mut Ui, theme: &Theme) -> Option<String> {
+    let p_id = egui::Id::new("trit_mapgen_params_v1");
+    let tex_id = egui::Id::new("trit_mapgen_tex_v1");
+    let sig_id = egui::Id::new("trit_mapgen_sig_v1");
+    let stat_id = egui::Id::new("trit_mapgen_stat_v1");
+    let msg_id = egui::Id::new("trit_mapgen_msg_v1");
+    let mut params = ui
+        .ctx()
+        .data(|d| d.get_temp::<MapGenParams>(p_id))
+        .unwrap_or_default()
+        .sanitized();
+    let mut msg = ui
+        .ctx()
+        .data(|d| d.get_temp::<String>(msg_id))
+        .unwrap_or_default();
+    let mut toast: Option<String> = None;
+    page_scroll(ui, |ui| {
+        card(ui, theme, "程序化地图（高度图）", Some("本地生成"), |ui| {
+            insp::note(
+                ui,
+                theme,
+                "确定性噪声高度图（同种子同结果）：岛屿 / 大陆 / 山脉 / 群岛四种风格，可调种子、尺寸、倍频、起伏、海平面；预览用低分辨率，导出按所选尺寸写 PNG 到数据目录 maps/。后端 --backend mapgen <seed> <size> <style> [out.png] 同款算法。",
+            );
         });
-        remove
+        ui.add_space(8.0);
+        card(ui, theme, "风格", None, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                for st in MapStyle::ALL {
+                    if w::chip(ui, theme, st.label(), params.style == st).clicked() {
+                        params.style = st;
+                    }
+                }
+            });
+        });
+        ui.add_space(8.0);
+        ui.add_space(8.0);
+        params = params.sanitized();
+        let prev_n = params.size.min(160);
+        let sig = format!(
+            "{}|{}|{}|{}|{:.4}|{:.4}",
+            params.seed,
+            params.style.key(),
+            prev_n,
+            params.octaves,
+            params.roughness,
+            params.sea_level
+        );
+        let cached_sig = ui.ctx().data(|d| d.get_temp::<String>(sig_id)).unwrap_or_default();
+        let cached_tex = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(tex_id));
+        if cached_sig != sig || cached_tex.is_none() {
+            let mut pp = params;
+            pp.size = prev_n;
+            let data = mapgen::generate(&pp);
+            let rgba = data.rgba();
+            let img = egui::ColorImage::from_rgba_unmultiplied(
+                [prev_n as usize, prev_n as usize],
+                &rgba,
+            );
+            let tex = ui.ctx().load_texture(
+                "trit_mapgen_preview",
+                img,
+                egui::TextureOptions::LINEAR,
+            );
+            let (lo, hi) = data.range();
+            let stat = format!(
+                "陆地 {:.0}% · 高度 {:.2}–{:.2} · 预览 {}×{}",
+                data.land_ratio() * 100.0,
+                lo,
+                hi,
+                prev_n,
+                prev_n
+            );
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(tex_id, tex);
+                d.insert_temp(sig_id, sig.clone());
+                d.insert_temp(stat_id, stat);
+            });
+        }
+        let tex = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(tex_id));
+        let stat = ui.ctx().data(|d| d.get_temp::<String>(stat_id)).unwrap_or_default();
+        card(ui, theme, "预览", None, |ui| {
+            if let Some(tex) = &tex {
+                let side = ui.available_width().clamp(120.0, 260.0);
+                ui.add(
+                    egui::Image::new(egui::load::SizedTexture::new(tex.id(), vec2(side, side)))
+                        .fit_to_exact_size(vec2(side, side)),
+                );
+                ui.add_space(2.0);
+                ui.add(egui::Label::new(RichText::new(&stat).size(10.5).color(theme.colors.text_2)).wrap());
+            }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                if w::chip(ui, theme, "换种子", false).clicked() {
+                    params.seed = params
+                        .seed
+                        .wrapping_mul(1_664_525)
+                        .wrapping_add(1_013_904_223);
+                }
+                if w::chip(ui, theme, "导出 PNG", true).clicked() {
+                    let data = mapgen::generate(&params);
+                    let rgba = data.rgba();
+                    let dir = crate::persist::data_dir().join("maps");
+                    let _ = std::fs::create_dir_all(&dir);
+                    let fname = format!(
+                        "map_{}_{}_{}.png",
+                        params.style.key(),
+                        params.seed,
+                        data.w
+                    );
+                    let path = dir.join(&fname);
+                    match image::save_buffer(&path, &rgba, data.w, data.h, image::ColorType::Rgba8) {
+                        Ok(_) => {
+                            let m = format!("已导出地图：{}（{}×{}）", path.display(), data.w, data.h);
+                            msg = m.clone();
+                            toast = Some(m);
+                        }
+                        Err(e) => {
+                            msg = format!("导出失败：{e}");
+                            toast = Some(msg.clone());
+                        }
+                    }
+                }
+            });
+        });
+        card(ui, theme, "参数", None, |ui| {
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "种子", 60.0);
+                ui.add(egui::DragValue::new(&mut params.seed).speed(1.0));
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "尺寸", 60.0);
+                ui.add(egui::DragValue::new(&mut params.size).speed(1.0).range(32..=512));
+                ui.label(w::dim(theme, "px（导出用）"));
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "倍频", 60.0);
+                ui.add(egui::DragValue::new(&mut params.octaves).speed(0.1).range(1..=8));
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "起伏", 60.0);
+                w::drag_value(ui, &mut params.roughness, 0.01, 64.0);
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "海平面", 60.0);
+                w::drag_value(ui, &mut params.sea_level, 0.01, 64.0);
+            });
+            ui.label(w::dim(theme, "「起伏」越大细节越碎；「海平面」越高陆地越少。"));
+        });
+        ui.add_space(8.0);
+        if !msg.is_empty() {
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(10.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&msg)
+                            .size(10.5)
+                            .color(if msg.contains("失败") { theme.colors.err } else { theme.colors.text_2 }),
+                    )
+                    .wrap(),
+                );
+            });
+        }
+    });
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(p_id, params);
+        d.insert_temp(msg_id, msg);
+    });
+    toast
 }
 
 /// 真实内核场景右栏（`KernelScene::right_panel`）用的引擎壳上下文：
@@ -442,8 +747,13 @@ impl EditorApp {
 
     // ───────────────────────────── 素材库页 ─────────────────────────────
     pub fn libraries_page(&mut self, ui: &mut Ui, theme: &Theme) {
-        if let Some(path) = draw_libraries_page(ui, theme, &self.asset_libs) {
-            self.remove_asset_library(&path);
+        draw_libraries_page(ui, theme, &mut self.asset_libs);
+    }
+
+    // ───────────────────────────── 地图生成页 ─────────────────────────────
+    pub fn map_gen_page(&mut self, ui: &mut Ui, theme: &Theme) {
+        if let Some(m) = draw_map_page(ui, theme) {
+            self.toast(m);
         }
     }
 
@@ -453,37 +763,9 @@ impl EditorApp {
         self.asset_libs = load_asset_libs();
     }
 
-    /// 把当前素材库列表写回 libraries.toml（去重交给 LibRegistry::add）。
-    pub fn save_asset_libs(&self) {
-        save_asset_libs_list(&self.asset_libs);
-    }
-
     /// 登记一个文件或文件夹为外部素材库；返回给人看的结果。
     pub fn add_asset_library_path(&mut self, path: &std::path::Path) -> Result<String, String> {
-        let lib = assetlib::scan_path(path)?;
-        let key = lib.path.replace('\\', "/").trim_end_matches('/').to_lowercase();
-        if self
-            .asset_libs
-            .iter()
-            .any(|l| l.path.replace('\\', "/").trim_end_matches('/').to_lowercase() == key)
-        {
-            return Ok(format!("素材库已在列表：{}", lib.name));
-        }
-        let msg = format!(
-            "已登记素材库「{}」：{} 个文件（{}）",
-            lib.name,
-            lib.total_files,
-            lib.summary()
-        );
-        self.asset_libs.push(lib);
-        self.save_asset_libs();
-        Ok(msg)
-    }
-
-    pub fn remove_asset_library(&mut self, path: &str) {
-        self.asset_libs.retain(|l| l.path != path);
-        self.save_asset_libs();
-        self.toast(format!("已移除素材库登记：{path}"));
+        register_scanned(&mut self.asset_libs, path, true)
     }
 
     /// 窗口级拖放：收到 dropped_files 就逐个登记素材库（不改工程文件）。
@@ -562,12 +844,6 @@ fn kind_color(k: AssetKind, theme: &Theme) -> Color32 {
     }
 }
 
-/// 右侧栏宽度按窗口比例夹紧（避免小窗口时右栏太宽 / 撑出界面）。
-pub fn right_panel_max_w(ctx: &egui::Context) -> f32 {
-    let sw = ctx.screen_rect().width();
-    (sw * 0.38).clamp(300.0, 440.0)
-}
-
 /// 按窗口宽度算右侧栏三元组（纯函数，便于单测）。
 pub fn right_panel_widths_for(sw: f32) -> (f32, f32, f32) {
     let max_w = (sw * 0.38).clamp(300.0, 440.0);
@@ -602,9 +878,54 @@ mod tests {
         st2.custom_tabs.push(insp::CustomTab::default());
         st2.tabs[1] = 3;
         assert_eq!(page_of(&st2, 1, VFX_TABS.len()), insp::Page::Custom(0));
-        assert_eq!(SCENE_TABS.len(), 3);
+        assert_eq!(SCENE_TABS.len(), 4);
         assert!(SCENE_TABS[1].icon == Icon::Shield);
+        // v0.79.0：地图页排在约束之后、素材库之前
+        assert_eq!(SCENE_TABS[2].label, "地图生成");
+        assert!(SCENE_TABS[2].icon == Icon::Map);
+        assert!(SCENE_TABS[3].icon == Icon::Folder);
         assert!(VFX_TABS[0].icon == Icon::Spark);
+    }
+
+    #[test]
+    fn s82_register_scanned_adds_dedupes_and_scans_blend() {
+        let dir = std::env::temp_dir().join(format!("trit_s82_lib_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("fire.png"), b"\x89PNG\r\n\x1a\nfake").unwrap();
+        std::fs::write(dir.join("sub").join("hero.glb"), b"glTFfake").unwrap();
+        // 64 位小端 Blender 4.05 头
+        let mut blend = Vec::new();
+        blend.extend_from_slice(b"BLENDER-v405");
+        blend.extend_from_slice(&[0u8; 16]);
+        std::fs::write(dir.join("scene.blend"), &blend).unwrap();
+        let mut libs: Vec<AssetLibrary> = Vec::new();
+        let msg = register_scanned(&mut libs, &dir, false).expect("登记应成功");
+        assert!(msg.contains("已登记素材库"), "{msg}");
+        assert_eq!(libs.len(), 1);
+        assert!(libs[0].entries.iter().any(|e| e.kind == AssetKind::Blender && e.blend.is_some()));
+        assert!(libs[0].entries.iter().any(|e| e.kind == AssetKind::Texture));
+        // 同一路径再登记一次：不重复追加
+        let msg2 = register_scanned(&mut libs, &dir, false).expect("重复登记不报错");
+        assert!(msg2.contains("已在列表"), "{msg2}");
+        assert_eq!(libs.len(), 1);
+        // 不存在的路径：报错，不污染列表
+        let err = register_scanned(&mut libs, &dir.join("nope"), false);
+        assert!(err.is_err());
+        assert_eq!(libs.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn s82_map_page_icon_and_default_params() {
+        // 地图页默认参数与地图模块默认值一致；四个风格都在 ALL 里
+        let p = MapGenParams::default();
+        assert_eq!(p.style, MapStyle::Island);
+        assert_eq!(MapStyle::ALL.len(), 4);
+        for st in MapStyle::ALL {
+            assert!(!st.label().is_empty() && !st.key().is_empty());
+            assert_eq!(MapStyle::from_key(st.key()), Some(st));
+        }
     }
 
     #[test]

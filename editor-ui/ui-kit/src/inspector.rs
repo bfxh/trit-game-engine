@@ -34,6 +34,8 @@ pub enum Icon {
     Globe,
     /// 叠层：图层
     Layers,
+    /// 山形折线：地图生成
+    Map,
     /// 加号页（自定义页用）
     Custom,
 }
@@ -335,6 +337,22 @@ pub fn draw_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 ];
                 p.add(egui::Shape::convex_polygon(pts, Colors::alpha(color, 20), s));
             }
+        }
+        Icon::Map => {
+            // 山峰折线 + 基线（地图 / 地形）
+            let pts = [
+                pos2(c.x - 5.6, c.y + 3.2),
+                pos2(c.x - 2.4, c.y - 2.4),
+                pos2(c.x - 0.2, c.y + 1.4),
+                pos2(c.x + 1.6, c.y - 1.6),
+                pos2(c.x + 3.2, c.y + 1.2),
+                pos2(c.x + 4.6, c.y - 0.2),
+                pos2(c.x + 5.8, c.y + 3.2),
+            ];
+            for w in pts.windows(2) {
+                p.line_segment([w[0], w[1]], s);
+            }
+            p.line_segment([pos2(c.x - 5.8, c.y + 3.8), pos2(c.x + 5.8, c.y + 3.8)], s);
         }
         Icon::Custom => {
             // 小方框 + 中间一个点（自定义属性页）

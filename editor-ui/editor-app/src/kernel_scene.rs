@@ -4152,11 +4152,11 @@ impl KernelScene {
                         ui_kit::inspector::Page::Builtin(1) => {
                             crate::insp_pages::draw_rules_page(ui, theme, shell.rules, Some(&*self));
                         }
+                        ui_kit::inspector::Page::Builtin(2) => {
+                            let _ = crate::insp_pages::draw_map_page(ui, theme);
+                        }
                         ui_kit::inspector::Page::Builtin(_) => {
-                            if let Some(p) = crate::insp_pages::draw_libraries_page(ui, theme, shell.asset_libs) {
-                                shell.asset_libs.retain(|l| l.path != p);
-                                crate::insp_pages::save_asset_libs_list(shell.asset_libs);
-                            }
+                            crate::insp_pages::draw_libraries_page(ui, theme, &mut *shell.asset_libs);
                         }
                         ui_kit::inspector::Page::Custom(ci) => {
                             ui_kit::inspector::custom_page(ui, theme, shell.inspector, 0, ci);
@@ -4901,11 +4901,11 @@ ui.horizontal(|ui| {
                         ui_kit::inspector::Page::Builtin(1) => {
                             crate::insp_pages::draw_rules_page(ui, theme, shell.rules, Some(&*k));
                         }
+                        ui_kit::inspector::Page::Builtin(2) => {
+                            let _ = crate::insp_pages::draw_map_page(ui, theme);
+                        }
                         ui_kit::inspector::Page::Builtin(_) => {
-                            if let Some(p) = crate::insp_pages::draw_libraries_page(ui, theme, shell.asset_libs) {
-                                shell.asset_libs.retain(|l| l.path != p);
-                                crate::insp_pages::save_asset_libs_list(shell.asset_libs);
-                            }
+                            crate::insp_pages::draw_libraries_page(ui, theme, &mut *shell.asset_libs);
                         }
                         ui_kit::inspector::Page::Custom(ci) => {
                             ui_kit::inspector::custom_page(ui, theme, shell.inspector, 0, ci);
@@ -5049,11 +5049,11 @@ ui.horizontal(|ui| {
                         ui_kit::inspector::Page::Builtin(1) => {
                             crate::insp_pages::draw_rules_page(ui, theme, shell.rules, Some(k));
                         }
+                        ui_kit::inspector::Page::Builtin(2) => {
+                            let _ = crate::insp_pages::draw_map_page(ui, theme);
+                        }
                         ui_kit::inspector::Page::Builtin(_) => {
-                            if let Some(p) = crate::insp_pages::draw_libraries_page(ui, theme, shell.asset_libs) {
-                                shell.asset_libs.retain(|l| l.path != p);
-                                crate::insp_pages::save_asset_libs_list(shell.asset_libs);
-                            }
+                            crate::insp_pages::draw_libraries_page(ui, theme, &mut *shell.asset_libs);
                         }
                         ui_kit::inspector::Page::Custom(ci) => {
                             ui_kit::inspector::custom_page(ui, theme, shell.inspector, 0, ci);

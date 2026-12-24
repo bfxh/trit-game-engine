@@ -176,9 +176,14 @@ pub fn apply(app: &mut EditorApp, doc: &ProjectDoc) {
     }
     app.scene = s;
 
-    // ── 特效
-    let mut v = VfxState::new();
+    // ── 特效（v0.79.0：没用到外部特效时懒加载，不解析全量库）
     let vd = &doc.vfx;
+    let need_full = vd.selected >= crate::vfx::KIND_KEYS.len() || !vd.clips.is_empty();
+    let mut v = if need_full {
+        VfxState::new()
+    } else {
+        VfxState::new_lazy()
+    };
     v.selected = vd.selected.min(v.effects.len().saturating_sub(1));
     v.looping = vd.looping;
     v.speed = vd.speed;
@@ -327,7 +332,7 @@ pub fn import_gltf(app: &mut EditorApp, path: &Path) -> Result<String, String> {
 /// 工程恢复到「内置示例」（场景 / 特效 / 动画全回演示数据）。
 pub fn reset_demo(app: &mut EditorApp) {
     app.scene = SceneState::new();
-    app.vfx = VfxState::new();
+    app.vfx = VfxState::new_lazy();
     // 视图开关属于偏好，重置演示数据不动它们
     let keep_view = (
         app.anim.snap,

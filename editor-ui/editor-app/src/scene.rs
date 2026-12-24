@@ -1556,6 +1556,7 @@ impl EditorApp {
                     });
                     }
                     ui_kit::inspector::Page::Builtin(1) => self.rules_page(ui, theme),
+                    ui_kit::inspector::Page::Builtin(2) => self.map_gen_page(ui, theme),
                     ui_kit::inspector::Page::Builtin(_) => self.libraries_page(ui, theme),
                     ui_kit::inspector::Page::Custom(ci) => {
                         ui_kit::inspector::custom_page(ui, theme, &mut self.inspector, 0, ci);

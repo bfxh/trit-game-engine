@@ -86,6 +86,13 @@ fn main() -> eframe::Result<()> {
             }
             // 第五轮：先还原上次的偏好（ui.toml）与工程（project.toml，开发钩子启动时不恢复），再套 env 钩子
             persist::restore_session(&mut app);
+            // v0.79.0：特效库懒加载 —— vfx 系启动钩子先补全外部特效库
+            if std::env::var("EDITOR_VIEW")
+                .map(|v| v.starts_with("vfx"))
+                .unwrap_or(false)
+            {
+                app.vfx.ensure_lib_loaded();
+            }
             // 开发便利：无头截图 / 演示时可以直接从某个状态启动。
             // EDITOR_VIEW = scene(默认) | vfx | vfx-advanced | palette | run
             //              | anim（打开动画工作区）

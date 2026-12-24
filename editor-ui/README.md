@@ -4743,3 +4743,44 @@ ender.asset / prefab.source / prefab.base / name / transform → 外观资源 / 
 - 地图生成软件：本轮只提供自定义页 + 可扩展右栏（可建「地图生成」页放 seed / 尺寸等键值），未内置专门地图生成器。
 - Blender 兼容：右栏布局风格（仿 Blender 最新 Properties 编辑器）、拖入文件夹素材库、`.blend` 识别与提示；不解析 `.blend` 内部数据（需在 Blender 导出 GLB）。
 - 内核按需加载：`MODULES` 清单 + `--backend` 按需加载已落地；GUI 里的 VFX 大库仍未拆成延迟加载（懒加载保留在后续轮次）。
+
+## §82 v0.79.0：地图生成 · 素材库路径登记 · .blend 头解析 · VFX 懒加载
+
+### ① 程序化地图（`editor-core/src/mapgen.rs`）
+
+- `MapStyle::{Island, Continents, Mountains, Archipelago}`（label 岛屿 / 大陆 / 山脉 / 群岛，key 用于文件名）；`MapGenParams { seed: u32 = 20261224, size: u32 = 128（16..=1024）, style = Island, octaves = 5（1..=8）, roughness = 0.52, sea_level = 0.38 }`，`sanitized()` 夹紧全部范围，`Default` 可直接用。
+- 纯函数 `generate(&params) -> MapData { w, h, sea_level, heights }`：值噪声 fbm + ridged（山脉风格），岛屿 / 群岛额外叠加径向衰减；`MapData::{range, land_ratio, rgba}`：按海平面与高度分层上色（水面 / 浅水 / 沙滩 / 草地 / 森林 / 岩石 / 雪），并按西北方向高度差叠加山体阴影。
+- 单测：`s82_mapgen_is_deterministic_and_seed_sensitive`、`s82_mapgen_styles_shape_and_rgba`。
+
+### ② 场景右栏「地图生成」页
+
+- `SCENE_TABS` 从 3 页扩到 4 页：物体属性 Cube / 引擎约束 Shield / **地图生成 Map** / 素材库 Folder（`ui-kit/src/inspector.rs` 新增 `Icon::Map` 山形折线图标）；`kernel_scene.rs` 三处右栏与旧 `scene.rs` demo 右栏都按 `Builtin(2)` 分发到地图页、`Builtin(_)` 到素材库。
+- `insp_pages::draw_map_page(ui, theme) -> Option<String>`（Toast）：全部状态存 egui 临时数据（`trit_mapgen_*`），不依赖 EditorApp 字段；卡片顺序：说明 → 风格四 chip → 预览（≤160px 实时生成纹理 + 陆地占比 / 高度范围 + 「换种子」/「导出 PNG」）→ 参数（种子 / 尺寸 32..=512 / 倍频 1..=8 / 起伏 / 海平面）→ 操作结果文字；预览只在参数签名变化时重算。
+- 导出路径：`数据目录/maps/map_<style>_<seed>_<size>.png`（按导出尺寸重新生成）；与后端同一算法。
+
+### ③ 后端 CLI `mapgen`
+
+- `引擎编辑器.exe --backend mapgen [种子] [尺寸px] [风格] [out.png]`（默认 20261224 / 256 / island；风格可传 key 或中文 label）；默认输出 `数据目录/maps/…`，打印尺寸 / 风格 / 种子 / 陆地占比 / 高度范围；写失败退出码 1。
+- 实测：island 256 → 陆地 10%；archipelago 192 → 22%；continents 192 → 55%；mountains 192 → 85%。
+
+### ④ 素材库路径登记 + `.blend` 文件头
+
+- `draw_libraries_page(ui, theme, libs: &mut Vec<AssetLibrary>)` 改为自包含：顶部输入框 +「登记路径」（回车也可）→ `register_scanned(libs, path, true)`（扫描 → 路径归一去重 → 写回 `libraries.toml`，`persist=false` 供单测）→ 页面内联显示「已登记 / 已在列表 / 登记失败」；移除登记也在页内完成。拖放、路径输入、`--backend import` 三者语义一致。
+- `assetlib::parse_blend_header()`：`BlendInfo { version: Option<(u8,u8)>, bits: Option<u8>, little_endian: Option<bool>, compression: BlendCompression }`（None / Zstd / Gzip / Unknown），`summary()` 输出「Blender 4.05 · 64 位 · 小端」等；`AssetEntry.blend` 在扫描 `.blend` 时填充（最多读头 16 字节）。素材库卡片列出前 4 个 `.blend` 的摘要，chip 悬停提示带完整路径 + 摘要。单测 `s82_blend_header_is_parsed_for_plain_and_compressed_files`。
+
+### ⑤ GUI 特效库懒加载
+
+- `VfxState::new_lazy()`（只含 8 套原生，`lib_loaded=false`）/ `ensure_lib_loaded()`（幂等追加外部特效）/ `total_effect_count_hint()`；`new()` 保持全量（测试与恢复含外部片段的工程用）。
+- 触发补全：`app::update` 开头（特效工作区 / 导出中 / 导出面板打开）、`show_vfx` 入口（含同帧切页）、`VfxState::select(idx)` 下标 ≥8、`select_by_key` / `select_by_query`、`command::open`（命令面板列出全部特效）、`main.rs` 的 `EDITOR_VIEW=vfx*` 钩子；`persist::apply_doc` 仅当 `selected>=8` 或 `clips` 非空才 `VfxState::new()`，否则懒加载并重建默认片段；`persist::reset` 用 `new_lazy()`。
+- `vfx_lib::effect_count_hint()` = `LIBRARY_JSON` 里 `"key":"` 出现次数 + `shader_fx::defs().len()`，设置页示例数量用 `total_effect_count_hint()`，不触发解析；单测 `s82_effect_count_hint_matches_built_library` 对齐 `lib().effects.len()` = 2572，加原生 8 = 2580。
+- 单测：`s82_vfx_lazy_load_hint_and_ensure`、`s82_vfx_lazy_select_by_key_loads_library`。
+
+### ⑥ 特效库规模说明
+
+- 当前共 **2580 套**（2547 外部 + 25 着色器 + 8 原生），未用换色 / 换动势 / 复制凑 1 万+；要再扩只能接入独立新素材重新转换（此项未完成，属已知边界）。
+
+### ⑦ 测试 / 实拍
+
+- `cargo test -p editor-core -p ui-kit -p editor-app --offline`：editor-core **47 passed**、ui-kit **3 passed**、editor-app **165 passed / 0 failed / 1 ignored**；`cargo check -p editor-app --tests --offline` 0 warning。版本 `0.79.0`（顶栏 `00.079.0`）。
+- 实拍：`shots/s82-01-scene-map.png`（地图页：风格 / 预览 / 换种子 / 导出 PNG，390 宽右栏）、`s82-02-scene-libs.png`（素材库页：路径输入 + 登记路径 + `.blend` 头摘要）、`s82-03-vfx.png`（特效工作区懒加载后仍显示 2580 套并正常渲染火焰）。
+

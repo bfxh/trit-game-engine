@@ -24,6 +24,8 @@ pub struct PaletteState {
 }
 
 pub fn open(app: &mut EditorApp) {
+    // 命令面板会列出全部特效（懒加载：打开前先补全外部特效库）
+    app.vfx.ensure_lib_loaded();
     app.palette.open = true;
     app.palette.query.clear();
     app.palette.selected = 0;

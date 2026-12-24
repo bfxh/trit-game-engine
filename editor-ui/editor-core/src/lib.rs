@@ -14,6 +14,7 @@
 pub mod anim;
 pub mod assetlib;
 pub mod gltf;
+pub mod mapgen;
 pub mod project;
 pub mod rig3d;
 pub mod shell;

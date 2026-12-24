@@ -582,6 +582,12 @@ impl Library {
     }
 }
 
+/// 还没构建全量库时的外部特效数量提示（不解析 4.7 MB JSON，只数出现次数 + 内置着色器数量）。
+/// 给「懒加载还没触发」的界面（设置页 / 状态栏）显示总数用；单测保证与 `lib().effects.len()` 对齐。
+pub fn effect_count_hint() -> usize {
+    LIBRARY_JSON.matches("\"key\":\"").count() + crate::shader_fx::defs().len()
+}
+
 /// 引擎特效的高光时刻：按每层粒子在 t 时刻的「可见线性尺寸 × 淡入淡出 × 不透明度」求和取峰值。
 /// 引擎各层寿命差异很大（主火 0.25 s、余烬 2 s），固定取 38% 时长经常落在爆发结束后的空尾段；
 /// 用线性尺寸而不是面积，避免开场那颗巨大的闪光贴图把峰值锁死在 0.04 s；
@@ -955,4 +961,9 @@ mod tests {
         assert_eq!(lv.en, "Fire Variation 10");
     }
 
+    #[test]
+    fn s82_effect_count_hint_matches_built_library() {
+        // 数 `"key":"` 的轻量提示必须与真正解析出来的外部特效数一致
+        assert_eq!(effect_count_hint(), lib().effects.len());
+    }
 }

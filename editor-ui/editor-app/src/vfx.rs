@@ -1189,6 +1189,9 @@ pub fn vfx_repaint_if_playing(ctx: &egui::Context, playing: bool) {
 
 pub struct VfxState {
     pub effects: Vec<Effect>,
+    /// v0.79.0：外部特效库（`vfx_lib::lib()`，2547+ 套）是否已加载进 `effects`。
+    /// 启动 / 恢复工程时只带 8 套原生特效；真正进特效工作区、打开命令面板、选中外部特效时才补全。
+    pub lib_loaded: bool,
     /// 特效名显示语言：false = 中文（默认），true = English（设置里切换）。
     pub name_en: bool,
     pub selected: usize,
@@ -1365,31 +1368,25 @@ pub struct VfxState {
 }
 
 impl VfxState {
+    /// 全量构造（8 套原生 + 外部特效库）。测试 / 恢复含外部片段的工程用。
     pub fn new() -> Self {
-        let e = |name, en, key, dur, size_mb, color, kind, source| Effect {
-            name,
-            zh: name,
-            en,
-            key,
-            dur,
-            size_mb,
-            color,
-            kind,
-            source,
-        };
-        let mut effects = vec![
-            e("火焰", "Flame", KIND_KEYS[0], 1.2, 2.4, [255, 150, 60], 0, 0),
-            e("雷电", "Lightning", KIND_KEYS[1], 0.8, 1.9, [255, 228, 150], 1, 0),
-            e("爆炸", "Explosion", KIND_KEYS[2], 1.0, 3.1, [255, 190, 90], 2, 0),
-            e("烟雾", "Smoke", KIND_KEYS[3], 2.4, 1.2, [178, 166, 152], 3, 0),
-            e("雨雪", "Rain and Snow", KIND_KEYS[4], 3.0, 0.8, [234, 236, 224], 4, 0),
-            e("魔法阵", "Magic Circle", KIND_KEYS[5], 2.0, 2.2, [238, 128, 176], 5, 0),
-            e("治疗光环", "Healing Halo", KIND_KEYS[6], 1.6, 1.4, [110, 240, 180], 6, 0),
-            e("暗影冲击", "Shadow Impact", KIND_KEYS[7], 1.0, 2.0, [176, 96, 128], 7, 0),
-        ];
-        // 外部特效库（引擎转换 + PVFX 序列帧 + 像素特效）按打包顺序追加，kind = 8 + 下标
+        Self::build(true)
+    }
+
+    /// v0.79.0 懒加载构造：只带 8 套原生特效，外部特效库等 `ensure_lib_loaded()` 再补。
+    pub fn new_lazy() -> Self {
+        Self::build(false)
+    }
+
+    /// 补全外部特效库（幂等）。已加载则直接返回。
+    pub fn ensure_lib_loaded(&mut self) {
+        if self.lib_loaded {
+            return;
+        }
+        self.lib_loaded = true;
+        // 外部特效库（引擎转换 + PVFX 序列帧 + 像素特效 + 着色器）按打包顺序追加，kind = 8 + 下标
         for (i, le) in crate::vfx_lib::lib().effects.iter().enumerate() {
-            effects.push(Effect {
+            self.effects.push(Effect {
                 name: le.name,
                 zh: le.zh,
                 en: le.en,
@@ -1401,8 +1398,42 @@ impl VfxState {
                 source: le.source,
             });
         }
+    }
+
+    /// 不触发加载时的特效总数（懒加载下 = 8 原生 + 库数量提示）。
+    pub fn total_effect_count_hint(&self) -> usize {
+        if self.lib_loaded {
+            self.effects.len()
+        } else {
+            self.effects.len() + crate::vfx_lib::effect_count_hint()
+        }
+    }
+
+    fn build(full: bool) -> Self {
+        let e = |name, en, key, dur, size_mb, color, kind, source| Effect {
+            name,
+            zh: name,
+            en,
+            key,
+            dur,
+            size_mb,
+            color,
+            kind,
+            source,
+        };
+        let effects = vec![
+            e("火焰", "Flame", KIND_KEYS[0], 1.2, 2.4, [255, 150, 60], 0, 0),
+            e("雷电", "Lightning", KIND_KEYS[1], 0.8, 1.9, [255, 228, 150], 1, 0),
+            e("爆炸", "Explosion", KIND_KEYS[2], 1.0, 3.1, [255, 190, 90], 2, 0),
+            e("烟雾", "Smoke", KIND_KEYS[3], 2.4, 1.2, [178, 166, 152], 3, 0),
+            e("雨雪", "Rain and Snow", KIND_KEYS[4], 3.0, 0.8, [234, 236, 224], 4, 0),
+            e("魔法阵", "Magic Circle", KIND_KEYS[5], 2.0, 2.2, [238, 128, 176], 5, 0),
+            e("治疗光环", "Healing Halo", KIND_KEYS[6], 1.6, 1.4, [110, 240, 180], 6, 0),
+            e("暗影冲击", "Shadow Impact", KIND_KEYS[7], 1.0, 2.0, [176, 96, 128], 7, 0),
+        ];
         let mut st = Self {
             effects,
+            lib_loaded: false,
             name_en: false,
             selected: 0,
             categories: load_categories_from(&user_categories_path()),
@@ -1507,6 +1538,9 @@ impl VfxState {
             key_prop: 0,
             key_val: 0.8,
         };
+        if full {
+            st.ensure_lib_loaded();
+        }
         // 首次打开：时间线默认载入火焰的全部组件，预览与改造前保持一致
         st.rebuild_clips();
         st
@@ -5318,6 +5352,10 @@ impl VfxState {
     /// 切换特效：刷新时间并载入该特效的默认发射器 / 粒子参数，保证初始预览就是它的最佳状态。
     pub fn select(&mut self, idx: usize) {
         if idx >= self.effects.len() {
+            // 懒加载：外部特效还没补进来时先加载再选
+            self.ensure_lib_loaded();
+        }
+        if idx >= self.effects.len() {
             return;
         }
         // 第 70 轮：记入最近打开（最新在前，最多 16 条）
@@ -5447,6 +5485,7 @@ impl VfxState {
 
     /// 按 key 选中特效（找不到返回 false）。测试 / 截图钩子用。
     pub fn select_by_key(&mut self, key: &str) -> bool {
+        self.ensure_lib_loaded();
         if let Some(i) = self.effects.iter().position(|e| e.key == key) {
             self.select(i);
             true
@@ -5457,6 +5496,7 @@ impl VfxState {
 
     /// 按名字 / key 模糊查第一个外部特效并选中（测试 / 截图钩子用）。
     pub fn select_by_query(&mut self, q: &str) -> bool {
+        self.ensure_lib_loaded();
         let toks = search_tokens(q);
         if toks.is_empty() {
             return false;
@@ -6377,6 +6417,8 @@ fn component_card(
 
 impl EditorApp {
     pub fn show_vfx(&mut self, ctx: &egui::Context, theme: &Theme) {
+        // v0.79.0：进入特效工作区才补全外部特效库（懒加载）
+        self.vfx.ensure_lib_loaded();
         if !self.zen {
             self.vfx_bottom_panel(ctx, theme);
             self.vfx_timeline_panel(ctx, theme);
@@ -12868,6 +12910,37 @@ impl VfxState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn s82_vfx_lazy_load_hint_and_ensure() {
+        // 懒加载：只带 8 套原生，不触发全量库
+        let mut lazy = VfxState::new_lazy();
+        assert!(!lazy.lib_loaded);
+        assert_eq!(lazy.effects.len(), KIND_KEYS.len());
+        let full = VfxState::new();
+        assert!(full.lib_loaded);
+        let total = full.effects.len();
+        assert!(total > KIND_KEYS.len());
+        // 不加载也能报出正确的总数（给设置页 / 状态栏）
+        assert_eq!(lazy.total_effect_count_hint(), total);
+        // 选中外部下标 → 自动补全，选中生效
+        lazy.select(KIND_KEYS.len());
+        assert!(lazy.lib_loaded);
+        assert_eq!(lazy.effects.len(), total);
+        assert_eq!(lazy.selected, KIND_KEYS.len());
+        // 幂等：再 ensure 不会重复追加
+        lazy.ensure_lib_loaded();
+        assert_eq!(lazy.effects.len(), total);
+        assert_eq!(lazy.total_effect_count_hint(), total);
+    }
+
+    #[test]
+    fn s82_vfx_lazy_select_by_key_loads_library() {
+        let mut lazy = VfxState::new_lazy();
+        assert!(lazy.select_by_key("shader.energy_shield"));
+        assert!(lazy.lib_loaded);
+        assert!(lazy.effects[lazy.selected].key == "shader.energy_shield");
+    }
 
     #[test]
     fn user_presets_roundtrip_through_file_and_apply() {

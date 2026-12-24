@@ -158,7 +158,7 @@ impl EditorApp {
             layout: LayoutPreset::Default,
             kernel,
             scene: scene::SceneState::new(),
-            vfx: vfx::VfxState::new(),
+            vfx: vfx::VfxState::new_lazy(),
             anim: crate::anim::AnimState::new(),
             palette: crate::command::PaletteState::default(),
             running: false,
@@ -969,7 +969,7 @@ impl EditorApp {
                             &format!(
                                 "示例：{} · {} 个特效均已有中 / 英两套名字",
                                 cur.display_name(self.vfx.name_en),
-                                self.vfx.effects.len()
+                                self.vfx.total_effect_count_hint()
                             ),
                         ));
                         ui.add_space(12.0);
@@ -1005,6 +1005,10 @@ impl EditorApp {
 
 impl eframe::App for EditorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // v0.79.0：外部特效库懒加载 —— 只在确实需要时（特效工作区 / 导出 / 导出面板打开）才补全
+        if self.workspace == Workspace::Vfx || self.vfx.exporting() || self.vfx.export.open {
+            self.vfx.ensure_lib_loaded();
+        }
         // 第 37 轮：特效导出轮询（截屏 → 裁视口 → 写 PNG / GIF）——放在画 UI 之前，先收帧再画下一帧
         crate::vfx_export::vfx_export_poll(self, ctx);
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
