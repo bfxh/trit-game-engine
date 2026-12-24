@@ -591,7 +591,7 @@ pub(crate) fn load_glb_world_mesh(path: &Path) -> Option<(Vec<[f32; 3]>, Vec<[u3
 
 /// 场景视口后处理参数（v0.80.0）。线性 HDR 光栅化后统一做：曝光 → 泛光 → 色调映射 → 暗角 → sRGB。
 /// 存在 `SceneRenderer.settings` 里，随 `ui.toml` 落盘；改动会进缓存键触发重渲。
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RenderSettings {
     /// 曝光倍率（0.25..=4.0，默认 1.0）。
@@ -620,6 +620,9 @@ pub struct RenderSettings {
     pub ibl: bool,
     /// IBL 强度（0..=2.0，默认 0.65；0 = 关，只留原固定三光源环境光）。
     pub ibl_strength: f32,
+    /// HDRI 环境贴图路径（v0.85.0，默认空 = 程序化天空；相对路径落在 assets 目录，
+    /// 如 `"hdri/golden_hour.hdr"`；把 .hdr 拖进窗口也会直接填这里）。
+    pub hdri: String,
 }
 
 impl Default for RenderSettings {
@@ -638,6 +641,7 @@ impl Default for RenderSettings {
             ssao_strength: 0.65,
             ibl: true,
             ibl_strength: 0.65,
+            hdri: String::new(),
         }
     }
 }
@@ -660,13 +664,21 @@ impl RenderSettings {
         self.shadow_softness = f(self.shadow_softness, 0.0, 1.0, 0.55);
         self.ssao_strength = f(self.ssao_strength, 0.0, 1.0, 0.65);
         self.ibl_strength = f(self.ibl_strength, 0.0, 2.0, 0.65);
+        self.hdri = self.hdri.trim().chars().take(512).collect();
         self
     }
 
     /// 进缓存键用的整数指纹（f32 用位模式，+0.0 归一）。
-    pub fn key(self) -> [u32; 13] {
-        let s = self.sanitized();
+    pub fn key(&self) -> [u32; 14] {
+        let s = self.clone().sanitized();
         let bits = |v: f32| if v == 0.0 { 0 } else { v.to_bits() };
+        let hdri_key = if s.hdri.is_empty() {
+            0
+        } else {
+            let mut h = DefaultHasher::new();
+            s.hdri.hash(&mut h);
+            h.finish() as u32
+        };
         [
             bits(s.exposure),
             s.tonemap as u32,
@@ -681,6 +693,7 @@ impl RenderSettings {
             bits(s.ssao_strength),
             s.ibl as u32,
             bits(s.ibl_strength),
+            hdri_key,
         ]
     }
 
@@ -703,6 +716,7 @@ impl RenderSettings {
                 ssao_strength: 0.80,
                 ibl: true,
                 ibl_strength: 0.85,
+                hdri: String::new(),
             },
             2 => Self {
                 exposure: 1.45,
@@ -718,6 +732,7 @@ impl RenderSettings {
                 ssao_strength: 0.45,
                 ibl: true,
                 ibl_strength: 0.55,
+                hdri: String::new(),
             },
             3 => Self {
                 exposure: 1.0,
@@ -733,6 +748,7 @@ impl RenderSettings {
                 ssao_strength: 0.65,
                 ibl: true,
                 ibl_strength: 0.65,
+                hdri: String::new(),
             },
             _ => Self::default(),
         }
@@ -753,6 +769,456 @@ fn bg_color(bg: u8, t: f32) -> [f32; 3] {
         top[1] + (bot[1] - top[1]) * t,
         top[2] + (bot[2] - top[2]) * t,
     ]
+}
+
+// ─────────────────────────── HDRI 环境贴图（v0.85.0） ───────────────────────────
+
+/// 等距柱状 Radiance RGBE（.hdr）环境贴图（线性 RGB f32）。
+/// 行 0 = 天顶（+Y），`u = 0.5` 朝向 +Z；加载时建好预滤波 mip 链（高光按粗糙度取层）
+/// 与 32×16 余弦加权辐照度图（漫反射环境光）。纯 CPU，只读，可跨线程共享。
+pub struct EnvMap {
+    /// mips[0] 是基图，往下依次 2×2 盒式下采样（最多 7 层，用于粗糙度模糊）。
+    mips: Vec<(usize, usize, Vec<[f32; 3]>)>,
+    irr_w: usize,
+    irr_h: usize,
+    irr: Vec<[f32; 3]>,
+    /// 基图最大通道值（显示 / 调试用）。
+    pub peak: f32,
+}
+
+/// 快速 atan2（多项式近似，误差约 0.002 rad）：环境贴图每像素取样比 libm 省很多。
+fn fast_atan2(y: f32, x: f32) -> f32 {
+    if x == 0.0 && y == 0.0 {
+        return 0.0;
+    }
+    let ax = x.abs();
+    let ay = y.abs();
+    let a = ay.min(ax) / ay.max(ax).max(1e-12);
+    let s = a * a;
+    let mut r = ((-0.046_496_475 * s + 0.159_314_22) * s - 0.327_622_76) * s * a + a;
+    if ay > ax {
+        r = std::f32::consts::FRAC_PI_2 - r;
+    }
+    if x < 0.0 {
+        r = std::f32::consts::PI - r;
+    }
+    if y < 0.0 {
+        -r
+    } else {
+        r
+    }
+}
+
+/// 快速 asin（误差约 0.0005 rad），够环境贴图取样用。
+fn fast_asin(y: f32) -> f32 {
+    let y = y.clamp(-1.0, 1.0);
+    let a = y.abs();
+    let r = std::f32::consts::FRAC_PI_2
+        - (1.0 - a).max(0.0).sqrt()
+            * (1.570_728_8 - a * (0.212_114_4 - a * (0.074_261_0 - 0.018_729_3 * a)));
+    if y < 0.0 {
+        -r
+    } else {
+        r
+    }
+}
+
+/// 方向（世界空间）→ 等距柱状 UV：u = atan2(x,z)/2π + 0.5，v = 0.5 − asin(y)/π（v=0 天顶）。
+fn env_dir_to_uv(dir: [f32; 3]) -> (f32, f32) {
+    let l = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])
+        .sqrt()
+        .max(1e-9);
+    let x = dir[0] / l;
+    let y = dir[1] / l;
+    let z = dir[2] / l;
+    let u = 0.5 + fast_atan2(x, z) / std::f32::consts::TAU;
+    let v = 0.5 - fast_asin(y) / std::f32::consts::PI;
+    (u.rem_euclid(1.0), v.clamp(0.0, 1.0))
+}
+
+/// 等距柱状 UV → 方向（env_dir_to_uv 的逆）。
+fn env_uv_to_dir(u: f32, v: f32) -> [f32; 3] {
+    let theta = (u - 0.5) * std::f32::consts::TAU;
+    let elev = (0.5 - v) * std::f32::consts::PI;
+    let ce = elev.cos();
+    [ce * theta.sin(), elev.sin(), ce * theta.cos()]
+}
+
+/// 等距柱状双线性采样（u 环绕、v 钳制）。
+fn env_bilinear(px: &[[f32; 3]], w: usize, h: usize, u: f32, v: f32) -> [f32; 3] {
+    if w == 0 || h == 0 {
+        return [0.0; 3];
+    }
+    let fx = u.rem_euclid(1.0) * w as f32 - 0.5;
+    let fy = v.clamp(0.0, 1.0) * h as f32 - 0.5;
+    let x0 = fx.floor() as i32;
+    let y0 = fy.floor() as i32;
+    let tx = fx - x0 as f32;
+    let ty = fy - y0 as f32;
+    let xa = x0.rem_euclid(w as i32) as usize;
+    let xb = (x0 + 1).rem_euclid(w as i32) as usize;
+    let ya = y0.clamp(0, h as i32 - 1) as usize;
+    let yb = (y0 + 1).clamp(0, h as i32 - 1) as usize;
+    let p00 = px[ya * w + xa];
+    let p10 = px[ya * w + xb];
+    let p01 = px[yb * w + xa];
+    let p11 = px[yb * w + xb];
+    let mut o = [0.0f32; 3];
+    for k in 0..3 {
+        let top = p00[k] + (p10[k] - p00[k]) * tx;
+        let bot = p01[k] + (p11[k] - p01[k]) * tx;
+        o[k] = top + (bot - top) * ty;
+    }
+    o
+}
+
+fn radical_inverse(mut b: u32) -> f32 {
+    b = (b << 16) | (b >> 16);
+    b = ((b & 0x5555_5555) << 1) | ((b >> 1) & 0x5555_5555);
+    b = ((b & 0x3333_3333) << 2) | ((b >> 2) & 0x3333_3333);
+    b = ((b & 0x0F0F_0F0F) << 4) | ((b >> 4) & 0x0F0F_0F0F);
+    b = ((b & 0x00FF_00FF) << 8) | ((b >> 8) & 0x00FF_00FF);
+    (b as f32) * 2.328_306_4e-10
+}
+
+/// 余弦加权半球积分（漫反射辐照度 / π）：64 个 Hammersley 方向取平均。
+fn env_integrate_diffuse(px: &[[f32; 3]], w: usize, h: usize, n: [f32; 3]) -> [f32; 3] {
+    let nl = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
+    let n = [n[0] / nl, n[1] / nl, n[2] / nl];
+    let helper = if n[1].abs() < 0.999 {
+        [0.0, 1.0, 0.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    // t = normalize(helper × n)，b = n × t
+    let mut t = [
+        helper[1] * n[2] - helper[2] * n[1],
+        helper[2] * n[0] - helper[0] * n[2],
+        helper[0] * n[1] - helper[1] * n[0],
+    ];
+    let tl = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt().max(1e-6);
+    t = [t[0] / tl, t[1] / tl, t[2] / tl];
+    let b = [
+        n[1] * t[2] - n[2] * t[1],
+        n[2] * t[0] - n[0] * t[2],
+        n[0] * t[1] - n[1] * t[0],
+    ];
+    const N: u32 = 64;
+    let mut acc = [0.0f32; 3];
+    for i in 0..N {
+        let r = ((i as f32 + 0.5) / N as f32).sqrt();
+        let phi = radical_inverse(i) * std::f32::consts::TAU;
+        let lx = r * phi.cos();
+        let ly = r * phi.sin();
+        let lz = (1.0 - r * r).max(0.0).sqrt();
+        let dir = [
+            t[0] * lx + b[0] * ly + n[0] * lz,
+            t[1] * lx + b[1] * ly + n[1] * lz,
+            t[2] * lx + b[2] * ly + n[2] * lz,
+        ];
+        let (u, v) = env_dir_to_uv(dir);
+        let c = env_bilinear(px, w, h, u, v);
+        for k in 0..3 {
+            acc[k] += c[k];
+        }
+    }
+    let inv = 1.0 / N as f32;
+    [acc[0] * inv, acc[1] * inv, acc[2] * inv]
+}
+
+/// 解析 Radiance RGBE（.hdr）字节流：支持标准 `-Y H +X W` 等距柱状、新式 RLE 与未压缩行。
+/// 返回 `(宽, 高, 线性 RGB)`；单通道夹到 0..64 防 HDR 火点。
+pub fn parse_hdr_rgbe(bytes: &[u8]) -> Result<(usize, usize, Vec<[f32; 3]>), String> {
+    let mut pos = 0usize;
+    let mut first = true;
+    let mut format_ok = false;
+    loop {
+        let start = pos;
+        while pos < bytes.len() && bytes[pos] != b'\n' {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            return Err("HDR 头不完整（缺少空行 / 分辨率行）".into());
+        }
+        let mut line = &bytes[start..pos];
+        if line.last() == Some(&b'\r') {
+            line = &line[..line.len() - 1];
+        }
+        pos += 1;
+        if first {
+            first = false;
+            if !(line.starts_with(b"#?RADIANCE") || line.starts_with(b"#?RGBE")) {
+                return Err("不是 Radiance .hdr（缺少 #?RADIANCE 头）".into());
+            }
+            continue;
+        }
+        if line.is_empty() {
+            break;
+        }
+        if let Some(v) = line.strip_prefix(b"FORMAT=") {
+            let v = String::from_utf8_lossy(v);
+            let v = v.trim();
+            if v == "32-bit_rle_rgbe" || v == "32-bit_rle_xyze" {
+                format_ok = true;
+            } else {
+                return Err(format!("不支持的 HDR 像素格式：{v}"));
+            }
+        }
+    }
+    if !format_ok {
+        return Err("HDR 缺少 FORMAT=32-bit_rle_rgbe".into());
+    }
+    // 分辨率行：-Y H +X W（+Y 时上下翻转）
+    let start = pos;
+    while pos < bytes.len() && bytes[pos] != b'\n' {
+        pos += 1;
+    }
+    let mut res = &bytes[start..pos.min(bytes.len())];
+    if res.last() == Some(&b'\r') {
+        res = &res[..res.len() - 1];
+    }
+    if pos < bytes.len() {
+        pos += 1;
+    }
+    let res_txt = String::from_utf8_lossy(res);
+    let parts: Vec<&str> = res_txt.split_whitespace().collect();
+    if parts.len() != 4 {
+        return Err("HDR 分辨率行格式不对".into());
+    }
+    let parse_dim = |s: &str| s.parse::<usize>().map_err(|_| "HDR 分辨率数字无效".to_string());
+    let (flip, h, w) = match (parts[0], parts[2]) {
+        ("-Y", "+X") => (false, parse_dim(parts[1])?, parse_dim(parts[3])?),
+        ("+Y", "+X") => (true, parse_dim(parts[1])?, parse_dim(parts[3])?),
+        _ => return Err("只支持 -Y H +X W（或 +Y H +X W）的等距柱状 HDR".into()),
+    };
+    if w == 0 || h == 0 || w > 16384 || h > 16384 || w.saturating_mul(h) > 32_000_000 {
+        return Err(format!("HDR 尺寸不支持：{w}×{h}"));
+    }
+    let mut px = vec![[0.0f32; 3]; w * h];
+    let mut row_buf = vec![0u8; w * 4];
+    for y in 0..h {
+        let dst_y = if flip { h - 1 - y } else { y };
+        if pos + 4 > bytes.len() {
+            return Err("HDR 像素数据截断".into());
+        }
+        let is_new_rle = bytes[pos] == 2
+            && bytes[pos + 1] == 2
+            && w >= 8
+            && w <= 32767
+            && (((bytes[pos + 2] as usize) << 8) | bytes[pos + 3] as usize) == w;
+        if is_new_rle {
+            pos += 4;
+            for ch in 0..4 {
+                let mut x = 0usize;
+                while x < w {
+                    if pos >= bytes.len() {
+                        return Err("HDR RLE 数据截断".into());
+                    }
+                    let code = bytes[pos] as usize;
+                    pos += 1;
+                    if code > 128 {
+                        let cnt = code - 128;
+                        if pos >= bytes.len() || x + cnt > w {
+                            return Err("HDR RLE 游程越界".into());
+                        }
+                        let v = bytes[pos];
+                        pos += 1;
+                        for k in 0..cnt {
+                            row_buf[(x + k) * 4 + ch] = v;
+                        }
+                        x += cnt;
+                    } else {
+                        let cnt = code;
+                        if cnt == 0 || pos + cnt > bytes.len() || x + cnt > w {
+                            return Err("HDR RLE 字面量越界".into());
+                        }
+                        for k in 0..cnt {
+                            row_buf[(x + k) * 4 + ch] = bytes[pos + k];
+                        }
+                        pos += cnt;
+                        x += cnt;
+                    }
+                }
+            }
+        } else {
+            if bytes[pos] == 1 && bytes[pos + 1] == 1 && bytes[pos + 2] == 1 {
+                return Err("不支持旧式 RGBE RLE，请用标准 Radiance .hdr".into());
+            }
+            let need = w * 4;
+            if pos + need > bytes.len() {
+                return Err("HDR 像素数据截断".into());
+            }
+            row_buf.copy_from_slice(&bytes[pos..pos + need]);
+            pos += need;
+        }
+        for x in 0..w {
+            let e = row_buf[x * 4 + 3];
+            let c = if e == 0 {
+                [0.0f32; 3]
+            } else {
+                let f = 2.0f32.powi(e as i32 - 136);
+                [
+                    (row_buf[x * 4] as f32 * f).clamp(0.0, 64.0),
+                    (row_buf[x * 4 + 1] as f32 * f).clamp(0.0, 64.0),
+                    (row_buf[x * 4 + 2] as f32 * f).clamp(0.0, 64.0),
+                ]
+            };
+            px[dst_y * w + x] = c;
+        }
+    }
+    Ok((w, h, px))
+}
+
+impl EnvMap {
+    /// 从磁盘读 .hdr 并建好 mip 链与辐照度图。
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("读取失败：{e}"))?;
+        if bytes.len() > 256 * 1024 * 1024 {
+            return Err("HDR 文件超过 256 MB".into());
+        }
+        let (w, h, px) = parse_hdr_rgbe(&bytes)?;
+        Ok(Self::from_rgb(w, h, px))
+    }
+
+    /// 从线性 RGB 像素建环境：大于 1024×512 先做整数倍盒式降采样，再建 mip 链与辐照度图。
+    pub fn from_rgb(mut w: usize, mut h: usize, mut px: Vec<[f32; 3]>) -> Self {
+        if w == 0 || h == 0 || px.len() < w * h {
+            return Self {
+                mips: vec![(1, 1, vec![[0.0; 3]])],
+                irr_w: 1,
+                irr_h: 1,
+                irr: vec![[0.0; 3]],
+                peak: 0.0,
+            };
+        }
+        px.truncate(w * h);
+        if w > 1024 || h > 512 {
+            let f = ((w + 1023) / 1024).max((h + 511) / 512).max(1);
+            if f > 1 {
+                let nw = (w / f).max(1);
+                let nh = (h / f).max(1);
+                let mut out = vec![[0.0f32; 3]; nw * nh];
+                for y in 0..nh {
+                    for x in 0..nw {
+                        let mut acc = [0.0f32; 3];
+                        let mut cnt = 0.0f32;
+                        for dy in 0..f {
+                            let sy = (y * f + dy).min(h - 1);
+                            for dx in 0..f {
+                                let sx = (x * f + dx).min(w - 1);
+                                let c = px[sy * w + sx];
+                                for k in 0..3 {
+                                    acc[k] += c[k];
+                                }
+                                cnt += 1.0;
+                            }
+                        }
+                        out[y * nw + x] = [acc[0] / cnt, acc[1] / cnt, acc[2] / cnt];
+                    }
+                }
+                w = nw;
+                h = nh;
+                px = out;
+            }
+        }
+        let mut peak = 0.0f32;
+        for c in &px {
+            for k in 0..3 {
+                if c[k].is_finite() {
+                    peak = peak.max(c[k]);
+                }
+            }
+        }
+        // mip 链：每层 2×2 盒式下采样，直到 16×16 或 7 层。
+        let mut mips: Vec<(usize, usize, Vec<[f32; 3]>)> = Vec::new();
+        mips.push((w, h, px));
+        while mips.len() < 7 {
+            let (cw, ch, cpx) = mips.last().unwrap();
+            if *cw <= 16 && *ch <= 16 {
+                break;
+            }
+            let nw = (*cw / 2).max(1);
+            let nh = (*ch / 2).max(1);
+            let mut npx = vec![[0.0f32; 3]; nw * nh];
+            for y in 0..nh {
+                for x in 0..nw {
+                    let x0 = (x * 2).min(cw - 1);
+                    let x1 = (x * 2 + 1).min(cw - 1);
+                    let y0 = (y * 2).min(ch - 1);
+                    let y1 = (y * 2 + 1).min(ch - 1);
+                    let a = cpx[y0 * *cw + x0];
+                    let b = cpx[y0 * *cw + x1];
+                    let c = cpx[y1 * *cw + x0];
+                    let d = cpx[y1 * *cw + x1];
+                    npx[y * nw + x] = [
+                        (a[0] + b[0] + c[0] + d[0]) * 0.25,
+                        (a[1] + b[1] + c[1] + d[1]) * 0.25,
+                        (a[2] + b[2] + c[2] + d[2]) * 0.25,
+                    ];
+                }
+            }
+            mips.push((nw, nh, npx));
+        }
+        // 辐照度图：32×16 方向格，每格余弦积分基图。
+        let (iw, ih) = (32usize, 16usize);
+        let mut irr = vec![[0.0f32; 3]; iw * ih];
+        {
+            let (bw, bh, bpx) = &mips[0];
+            for y in 0..ih {
+                for x in 0..iw {
+                    let u = (x as f32 + 0.5) / iw as f32;
+                    let v = (y as f32 + 0.5) / ih as f32;
+                    let n = env_uv_to_dir(u, v);
+                    irr[y * iw + x] = env_integrate_diffuse(bpx, *bw, *bh, n);
+                }
+            }
+        }
+        Self {
+            mips,
+            irr_w: iw,
+            irr_h: ih,
+            irr,
+            peak,
+        }
+    }
+
+    /// 基图尺寸（显示用）。
+    pub fn dims(&self) -> (usize, usize) {
+        (self.mips[0].0, self.mips[0].1)
+    }
+
+    /// 天空背景采样：方向 → 基图双线性颜色。
+    pub fn sample_dir(&self, dir: [f32; 3]) -> [f32; 3] {
+        let (u, v) = env_dir_to_uv(dir);
+        let (w, h, px) = &self.mips[0];
+        env_bilinear(px, *w, *h, u, v)
+    }
+
+    /// 漫反射环境辐照（法线 → 辐照度图双线性）。
+    pub fn irradiance(&self, n: [f32; 3]) -> [f32; 3] {
+        let (u, v) = env_dir_to_uv(n);
+        env_bilinear(&self.irr, self.irr_w, self.irr_h, u, v)
+    }
+
+    /// 高光环境反射：按粗糙度在预滤波 mip 链上取层（相邻两层线性混合）。
+    pub fn specular(&self, dir: [f32; 3], roughness: f32) -> [f32; 3] {
+        let (u, v) = env_dir_to_uv(dir);
+        let ro = roughness.clamp(0.0, 1.0);
+        let last = self.mips.len() - 1;
+        let lod = ro * last as f32;
+        let l0 = (lod.floor() as usize).min(last);
+        let l1 = (l0 + 1).min(last);
+        let t = lod - l0 as f32;
+        let (w0, h0, p0) = &self.mips[l0];
+        let (w1, h1, p1) = &self.mips[l1];
+        let c0 = env_bilinear(p0, *w0, *h0, u, v);
+        let c1 = env_bilinear(p1, *w1, *h1, u, v);
+        [
+            c0[0] + (c1[0] - c0[0]) * t,
+            c0[1] + (c1[1] - c0[1]) * t,
+            c0[2] + (c1[2] - c0[2]) * t,
+        ]
+    }
 }
 
 fn blur_h(src: &[[f32; 3]], dst: &mut [[f32; 3]], w: usize, h: usize, r: i32) {
@@ -791,6 +1257,7 @@ fn blur_v(src: &[[f32; 3]], dst: &mut [[f32; 3]], w: usize, h: usize, r: i32) {
 
 /// 线性 HDR（RGB f32）+ 深度掩码 → 后处理成 RGBA8（sRGB）。
 /// 纯函数，供 `render_pixels_subset` 调用，也方便单测直接喂合成像素验证曝光 / 泛光 / 背景。
+#[allow(dead_code)]
 pub fn post_process(
     hdr: &[f32],
     depth: &[f32],
@@ -798,7 +1265,21 @@ pub fn post_process(
     h: u32,
     settings: &RenderSettings,
 ) -> Vec<u8> {
-    let s = settings.sanitized();
+    post_process_impl(hdr, depth, w, h, settings, false)
+}
+
+/// v0.85.0：`env_bg = true` 表示背景像素已经预填了 HDRI 天空辐射（`hdr`），
+/// 后处理直接把它当不透明背景做曝光 / 泛光 / 暗角 / 色调映射，不再用渐变背景。
+fn post_process_impl(
+    hdr: &[f32],
+    depth: &[f32],
+    w: u32,
+    h: u32,
+    settings: &RenderSettings,
+    env_bg: bool,
+) -> Vec<u8> {
+    let s = settings.clone().sanitized();
+    let bg_active = s.bg != 0 || env_bg;
     let w = w as usize;
     let h = h as usize;
     let n = w * h;
@@ -815,6 +1296,13 @@ pub fn post_process(
             let geom = depth[i] > 0.0;
             mask[i] = geom;
             let mut c = if geom {
+                let o = i * 3;
+                [
+                    hdr[o] * s.exposure,
+                    hdr[o + 1] * s.exposure,
+                    hdr[o + 2] * s.exposure,
+                ]
+            } else if env_bg {
                 let o = i * 3;
                 [
                     hdr[o] * s.exposure,
@@ -876,7 +1364,7 @@ pub fn post_process(
             for y in 0..h {
                 for x in 0..w {
                     let i = y * w + x;
-                    if !mask[i] && s.bg == 0 {
+                    if !mask[i] && !bg_active {
                         continue;
                     }
                     let fx = (x as f32 + 0.5) / 4.0 - 0.5;
@@ -910,7 +1398,7 @@ pub fn post_process(
     for y in 0..h {
         for x in 0..w {
             let i = y * w + x;
-            let opaque = mask[i] || s.bg != 0;
+            let opaque = mask[i] || bg_active;
             if !opaque {
                 continue;
             }
@@ -1128,8 +1616,8 @@ struct RenderKey {
     h: u32,
     cam: [u32; 6],
     sig: u64,
-    /// v0.80.0：渲染设置指纹（改曝光 / 泛光 / 背景 / 阴影 / SSAO 等要重渲）。
-    settings: [u32; 13],
+    /// v0.80.0：渲染设置指纹（改曝光 / 泛光 / 背景 / 阴影 / SSAO / IBL / HDRI 等要重渲）。
+    settings: [u32; 14],
 }
 
 #[derive(Clone)]
@@ -1399,6 +1887,12 @@ pub struct SceneRenderer {
     pub last_size: [u32; 2],
     /// v0.80.0：后处理设置（曝光 / 色调映射 / 泛光 / 暗角 / 背景），随 ui.toml 落盘。
     pub settings: RenderSettings,
+    /// v0.85.0：HDRI 环境贴图（由 `settings.hdri` 同步加载；None = 程序化天空）。
+    env_map: Option<EnvMap>,
+    /// 最近一次尝试加载的 `settings.hdri`（避免每帧重读磁盘）。
+    env_loaded_path: String,
+    /// HDRI 加载状态（右栏「渲染」页显示）。
+    pub hdri_status: String,
 }
 
 impl SceneRenderer {
@@ -1416,6 +1910,9 @@ impl SceneRenderer {
             last_tris: 0,
             last_size: [0, 0],
             settings: RenderSettings::default(),
+            env_map: None,
+            env_loaded_path: String::new(),
+            hdri_status: "未加载 HDRI（程序化天空）".to_owned(),
         };
         me.load_assets();
         me
@@ -1461,6 +1958,56 @@ impl SceneRenderer {
         self.meshes.len()
     }
 
+    /// HDRI 路径解析：绝对路径直接用；相对路径落在 assets 目录（如 `hdri/golden_hour.hdr`）。
+    pub fn resolve_hdri_path(&self, p: &str) -> PathBuf {
+        let path = Path::new(p);
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else if let Some(dir) = &self.assets_dir {
+            dir.join(path)
+        } else {
+            path.to_path_buf()
+        }
+    }
+
+    /// v0.85.0：加载 HDRI（空串 = 清除回程序化天空）。失败时清空环境并保留状态文案；
+    /// 不会自动重试，改路径 / 重新拖入 / 清空后再填即可重载。
+    pub fn load_hdri(&mut self, path: &str) -> Result<String, String> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            self.env_map = None;
+            self.env_loaded_path.clear();
+            self.hdri_status = "未加载 HDRI（程序化天空）".to_owned();
+            return Ok(self.hdri_status.clone());
+        }
+        let full = self.resolve_hdri_path(trimmed);
+        match EnvMap::load(&full) {
+            Ok(env) => {
+                let (w, h) = env.dims();
+                let msg = format!("已加载 HDRI {}×{} · 峰值亮度 {:.1}", w, h, env.peak);
+                self.env_map = Some(env);
+                self.env_loaded_path = trimmed.to_owned();
+                self.hdri_status = msg.clone();
+                Ok(msg)
+            }
+            Err(e) => {
+                self.env_map = None;
+                self.env_loaded_path = trimmed.to_owned();
+                let msg = format!("HDRI 加载失败：{e}");
+                self.hdri_status = msg.clone();
+                Err(msg)
+            }
+        }
+    }
+
+    /// 每帧渲染前同步：`settings.hdri` 变了就加载 / 清除环境贴图。
+    fn sync_env(&mut self) {
+        let want = self.settings.hdri.trim().to_owned();
+        if want != self.env_loaded_path {
+            let _ = self.load_hdri(&want);
+        }
+    }
+
     /// 画到 `rect`：相机/场景/尺寸没变就复用上次的纹理，变了才重渲上传。
     pub fn paint(
         &mut self,
@@ -1472,6 +2019,7 @@ impl SceneRenderer {
         if rect.width() < 32.0 || rect.height() < 32.0 {
             return None;
         }
+        self.sync_env();
         let ppp = ctx.pixels_per_point().max(0.5);
         let want_w = (rect.width() * ppp).round().clamp(200.0, 1120.0) as u32;
         let scale = want_w as f32 / (rect.width() * ppp).max(1.0);
@@ -1877,8 +2425,73 @@ impl SceneRenderer {
             .clamp(1, 8);
         let bands = n_threads.min(h as usize).max(1);
         let band_rows = (h as usize + bands - 1) / bands;
+        let rs = self.settings.clone().sanitized();
+        // v0.85.0：HDRI 环境（IBL 开、强度 > 0、路径与已加载一致才启用）。
+        let env_active = if rs.ibl
+            && rs.ibl_strength > 0.001
+            && !rs.hdri.is_empty()
+            && self.env_loaded_path == rs.hdri
+        {
+            self.env_map.as_ref()
+        } else {
+            None
+        };
+        // 先把 HDRI 天空按相机射线预填进 HDR 背景（被几何覆盖的像素后面会被光栅化覆盖）。
+        // 天空是低频渐变，按半分辨率取样再双线性放大，省 3/4 的射线三角运算。
+        if let Some(env) = env_active {
+            let wf = w as f32;
+            let hf = h as f32;
+            let aspect = (wf / hf).max(0.05);
+            let hw = (w as usize / 2).max(1);
+            let hh = (h as usize / 2).max(1);
+            let mut sky = vec![[0.0f32; 3]; hw * hh];
+            for hy in 0..hh {
+                let sy = (hy as f32 + 0.5) * (h as f32 / hh as f32);
+                let ndcy = (1.0 - 2.0 * sy / hf) * TAN_HALF_FOV;
+                for hx in 0..hw {
+                    let sx = (hx as f32 + 0.5) * (w as f32 / hw as f32);
+                    let ndcx = (2.0 * sx / wf - 1.0) * TAN_HALF_FOV * aspect;
+                    let mut d = [
+                        fwd[0] + right[0] * ndcx + up[0] * ndcy,
+                        fwd[1] + right[1] * ndcx + up[1] * ndcy,
+                        fwd[2] + right[2] * ndcx + up[2] * ndcy,
+                    ];
+                    let dl = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
+                    d = [d[0] / dl, d[1] / dl, d[2] / dl];
+                    let c = env.sample_dir(d);
+                    sky[hy * hw + hx] = [
+                        c[0].clamp(0.0, 64.0),
+                        c[1].clamp(0.0, 64.0),
+                        c[2].clamp(0.0, 64.0),
+                    ];
+                }
+            }
+            let sxk = hw as f32 / w as f32;
+            let syk = hh as f32 / h as f32;
+            for y in 0..h as usize {
+                let fy = ((y as f32 + 0.5) * syk - 0.5).clamp(0.0, hh as f32 - 1.0);
+                let y0 = fy.floor() as usize;
+                let y1 = (y0 + 1).min(hh - 1);
+                let ty = fy - y0 as f32;
+                for x in 0..w as usize {
+                    let fx = ((x as f32 + 0.5) * sxk - 0.5).clamp(0.0, hw as f32 - 1.0);
+                    let x0 = fx.floor() as usize;
+                    let x1 = (x0 + 1).min(hw - 1);
+                    let tx = fx - x0 as f32;
+                    let p00 = sky[y0 * hw + x0];
+                    let p10 = sky[y0 * hw + x1];
+                    let p01 = sky[y1 * hw + x0];
+                    let p11 = sky[y1 * hw + x1];
+                    let o = (y * w as usize + x) * 3;
+                    for k in 0..3 {
+                        let top = p00[k] + (p10[k] - p00[k]) * tx;
+                        let bot = p01[k] + (p11[k] - p01[k]) * tx;
+                        hdr[o + k] = top + (bot - top) * ty;
+                    }
+                }
+            }
+        }
         // v0.81.0：主光方向阴影图（关掉阴影或强度为 0 时跳过整个构建）。
-        let rs = self.settings.sanitized();
         let shadow = if rs.shadows && rs.shadow_strength > 0.001 {
             ShadowMap::build(&tris)
         } else {
@@ -1897,6 +2510,7 @@ impl SceneRenderer {
             shadow: shadow.as_ref(),
             shadow_strength: rs.shadow_strength,
             shadow_softness: rs.shadow_softness,
+            env: env_active,
             ibl_strength: if rs.ibl { rs.ibl_strength } else { 0.0 },
         };
         std::thread::scope(|scope| {
@@ -1919,7 +2533,8 @@ impl SceneRenderer {
             apply_ssao(&mut hdr, &depth, &normals, &ao_w, w, h, rs.ssao_strength);
         }
         // 4) 后处理：曝光 → 泛光 → 暗角 → 色调映射 → sRGB8（v0.80.0）。
-        let rgba = post_process(&hdr, &depth, w, h, &self.settings);
+        //    v0.85.0：HDRI 启用时背景已预填天空辐射，走 env_bg 分支。
+        let rgba = post_process_impl(&hdr, &depth, w, h, &self.settings, env_active.is_some());
 
         (rgba, ptris.len() as u32)
     }
@@ -1985,6 +2600,8 @@ struct RasterCtx<'a> {
     shadow: Option<&'a ShadowMap>,
     shadow_strength: f32,
     shadow_softness: f32,
+    /// v0.85.0：HDRI 环境贴图（None = 程序化天空）。
+    env: Option<&'a EnvMap>,
     ibl_strength: f32,
 }
 
@@ -2057,6 +2674,7 @@ impl RasterCtx<'_> {
                         self.shadow,
                         self.shadow_strength,
                         self.shadow_softness,
+                        self.env,
                         self.ibl_strength,
                     );
                     let o = px as usize * 3;
@@ -2147,6 +2765,7 @@ fn shade(
     shadow: Option<&ShadowMap>,
     shadow_strength: f32,
     shadow_softness: f32,
+    env: Option<&EnvMap>,
     ibl_strength: f32,
 ) -> ([f32; 3], f32) {
     let nl = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
@@ -2171,9 +2790,13 @@ fn shade(
     let g = 0.5 - 0.5 * nn[1];
     let mut amb = [0.27 + 0.05 * g, 0.265 + 0.04 * g, 0.26 + 0.03 * g];
     // v0.84.0：IBL 环境光——用程序化天空辐照替换大部分固定环境光（强度 0 = 原固定环境光）。
+    // v0.85.0：加载了 HDRI 时改用 HDRI 辐照度图（余弦加权积分）。
     if ibl_strength > 0.001 {
         let s_ibl = ibl_strength.clamp(0.0, 2.0);
-        let irr = env_irradiance(nn);
+        let irr = match env {
+            Some(e) => e.irradiance(nn),
+            None => env_irradiance(nn),
+        };
         let keep = (1.0 - 0.65 * s_ibl.min(1.0)).max(0.0);
         for k in 0..3 {
             amb[k] = amb[k] * keep + irr[k] * s_ibl * 0.95;
@@ -2218,7 +2841,10 @@ fn shade(
         let rl = (refl[0] * refl[0] + refl[1] * refl[1] + refl[2] * refl[2]).sqrt().max(1e-6);
         refl = [refl[0] / rl, refl[1] / rl, refl[2] / rl];
         let ro = mat.roughness.clamp(0.0, 1.0);
-        let es = env_specular(refl, ro);
+        let es = match env {
+            Some(e) => e.specular(refl, ro),
+            None => env_specular(refl, ro),
+        };
         let fres_pow = (1.0 - ndv).powi(5);
         let rough_keep = 1.0 - 0.35 * ro;
         for k in 0..3 {
@@ -2360,7 +2986,7 @@ mod tests {
         assert_eq!(img[center + 3], 255);
         assert_eq!(img[corner + 3], 0, "透明背景 alpha 必须保持 0");
         // 曝光翻倍 → 绿色通道明显变亮
-        let mut bright = clean;
+        let mut bright = clean.clone();
         bright.exposure = 2.0;
         let img_b = post_process(&hdr, &depth, w, h, &bright);
         assert!(img_b[center + 1] > img[center + 1] + 20);
@@ -2368,19 +2994,22 @@ mod tests {
         let mut hdr_hi = hdr.clone();
         let ci = (12 * w + 16) as usize * 3;
         hdr_hi[ci + 1] = 1.2;
-        let mut tm = clean;
+        let mut tm = clean.clone();
         tm.tonemap = true;
         let img_c = post_process(&hdr_hi, &depth, w, h, &clean);
         let img_t = post_process(&hdr_hi, &depth, w, h, &tm);
         assert_eq!(img_c[center + 1], 255, "不 tonemap 时 1.2 直接截断到 255");
         assert!(img_t[center + 1] < 250 && img_t[center + 1] > 180);
         // 泛光：打开背景后，几何块边缘外侧背景被泛光提亮
-        let bg_clean = RenderSettings { bg: 2, ..clean };
+        let bg_clean = RenderSettings {
+            bg: 2,
+            ..clean.clone()
+        };
         let bg_bloom = RenderSettings {
             bg: 2,
             bloom: 1.5,
             bloom_threshold: 0.15,
-            ..clean
+            ..clean.clone()
         };
         let a = post_process(&hdr, &depth, w, h, &bg_clean);
         let b = post_process(&hdr, &depth, w, h, &bg_bloom);
@@ -2393,7 +3022,7 @@ mod tests {
         let vig = RenderSettings {
             bg: 2,
             vignette: 0.8,
-            ..clean
+            ..clean.clone()
         };
         let v = post_process(&hdr, &depth, w, h, &vig);
         assert!((v[corner] as u32) < (v[center] as u32));
@@ -2716,4 +3345,195 @@ mod tests {
         );
     }
 
+    #[test]
+    fn s88_hdr_rgbe_parses_flat_and_new_rle_rows() {
+        // 4×1 未压缩 RGBE（宽 < 8，不走新式 RLE）：纯红 1.0 → (64,0,0,130)
+        let mut flat = Vec::new();
+        flat.extend_from_slice(b"#?RADIANCE\n# test\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 4\n");
+        for _ in 0..4 {
+            flat.extend_from_slice(&[64, 0, 0, 130]);
+        }
+        let (w, h, px) = parse_hdr_rgbe(&flat).expect("未压缩行应能解析");
+        assert_eq!((w, h), (4, 1));
+        assert!((px[0][0] - 1.0).abs() < 0.02, "纯红应解出 1.0：{:?}", px[0]);
+        assert_eq!((px[0][1], px[0][2]), (0.0, 0.0));
+
+        // 8×2 新式 RLE：第 0 行全 [64,64,64,130]（= 1.0），第 1 行全 0（黑）。
+        let mut rle = Vec::new();
+        rle.extend_from_slice(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 8\n");
+        for row in 0..2 {
+            rle.extend_from_slice(&[2, 2, 0, 8]);
+            for ch in 0..4 {
+                let v = if row == 0 {
+                    if ch == 3 {
+                        130
+                    } else {
+                        64
+                    }
+                } else {
+                    0
+                };
+                rle.extend_from_slice(&[128 + 8, v]);
+            }
+        }
+        let (w, h, px) = parse_hdr_rgbe(&rle).expect("新式 RLE 应能解析");
+        assert_eq!((w, h), (8, 2));
+        assert!((px[0][0] - 1.0).abs() < 0.02, "游程解码应为 1.0：{:?}", px[0]);
+        assert!((px[7][1] - 1.0).abs() < 0.02);
+        assert_eq!(px[8], [0.0, 0.0, 0.0], "第二行应为黑");
+
+        // 截断 / 非 HDR / 格式不对都要报错（不能 panic）。
+        assert!(parse_hdr_rgbe(&rle[..rle.len() - 3]).is_err());
+        assert!(parse_hdr_rgbe(b"not a hdr").is_err());
+        assert!(parse_hdr_rgbe(
+            b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\n\x01\x02"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn s88_envmap_irradiance_and_specular_from_synthetic_sky() {
+        // 64×32 合成天空：上半蓝 [0.08,0.16,0.65]，下半暗褐；+Z 上方放一颗太阳亮点。
+        let (w, h) = (64usize, 32usize);
+        let mut px = vec![[0.0f32; 3]; w * h];
+        for y in 0..h {
+            let v = (y as f32 + 0.5) / h as f32;
+            let dir = env_uv_to_dir(0.5, v);
+            for x in 0..w {
+                px[y * w + x] = if dir[1] >= 0.0 {
+                    [0.08, 0.16, 0.65]
+                } else {
+                    [0.03, 0.025, 0.02]
+                };
+            }
+        }
+        let sun_dir = {
+            let l = (0.15f32 * 0.15 + 0.35 * 0.35 + 0.92 * 0.92).sqrt();
+            [0.15 / l, 0.35 / l, 0.92 / l]
+        };
+        let (su, sv) = env_dir_to_uv(sun_dir);
+        let sx = (su * w as f32).floor() as usize % w;
+        let sy = (sv * h as f32).floor() as usize % h;
+        px[sy * w + sx] = [12.0, 10.0, 6.0];
+        let env = EnvMap::from_rgb(w, h, px);
+
+        // 方向 ↔ UV 互逆
+        let (u, v) = env_dir_to_uv([0.15, 0.35, 0.92]);
+        let d2 = env_uv_to_dir(u, v);
+        let l = (d2[0] * d2[0] + d2[1] * d2[1] + d2[2] * d2[2]).sqrt();
+        assert!(
+            (d2[0] / l - sun_dir[0]).abs() < 0.01 && (d2[1] / l - sun_dir[1]).abs() < 0.01,
+            "方向 ↔ UV 应互逆（快速三角近似误差内）：{d2:?} vs {sun_dir:?}"
+        );
+
+        // 辐照度：朝上应是蓝天色，朝下是暗地面
+        let up = env.irradiance([0.0, 1.0, 0.0]);
+        let down = env.irradiance([0.0, -1.0, 0.0]);
+        assert!(up[2] > up[0] * 3.0, "朝天应偏蓝：{up:?}");
+        assert!(up[2] > down[2] * 4.0, "朝天应比朝地亮：{up:?} vs {down:?}");
+
+        // 基图采样：太阳方向明显亮于反向
+        let s_hi = env.sample_dir(sun_dir);
+        let s_lo = env.sample_dir([-sun_dir[0], -sun_dir[1], -sun_dir[2]]);
+        assert!(s_hi[0] > s_lo[0] * 4.0, "太阳方向应更亮：{s_hi:?} vs {s_lo:?}");
+
+        // 预滤波高光：光滑 0.05 在太阳方向远强于粗糙 0.95
+        let sharp = env.specular(sun_dir, 0.05);
+        let blur = env.specular(sun_dir, 0.95);
+        assert!(
+            sharp[0] > blur[0] + 1.0,
+            "光滑表面太阳高光应更集中：{sharp:?} vs {blur:?}"
+        );
+    }
+
+    #[test]
+    fn s88_golden_hour_hdr_loads_and_builds_env() {
+        let p = assets_dir().join("hdri/golden_hour.hdr");
+        let env = EnvMap::load(&p).expect("示例 HDRI 应能加载");
+        assert_eq!(env.dims(), (1024, 512));
+        assert!(env.peak > 4.0, "示例 HDRI 应含太阳高光，峰值 {}", env.peak);
+        // 天顶（+Y）偏冷蓝
+        let top = env.sample_dir([0.0, 0.98, 0.2]);
+        assert!(top[2] > top[0] * 1.8, "天顶应偏蓝：{top:?}");
+        // 太阳方位（方位角 48°、仰角 7.5°）有强太阳光斑
+        let az = 48f32.to_radians();
+        let el = 7.5f32.to_radians();
+        let sun_dir = [el.cos() * az.sin(), el.sin(), el.cos() * az.cos()];
+        let sun = env.sample_dir(sun_dir);
+        assert!(sun[0] > 5.0, "太阳方位应有强光斑：{sun:?}");
+        // 太阳侧地平线比反侧更暖、更亮
+        let el_h = 2.0f32.to_radians();
+        let warm_h = env.sample_dir([el_h.cos() * az.sin(), el_h.sin(), el_h.cos() * az.cos()]);
+        let cool_h = env.sample_dir([
+            el_h.cos() * (-az).sin(),
+            el_h.sin(),
+            el_h.cos() * (-az).cos(),
+        ]);
+        assert!(
+            warm_h[0] > cool_h[0] * 1.5 && warm_h[0] > warm_h[2],
+            "太阳侧地平线应更暖更亮：{warm_h:?} vs {cool_h:?}"
+        );
+        // 辐照度：天空半球比地面半球亮得多
+        let up = env.irradiance([0.0, 1.0, 0.0]);
+        let down = env.irradiance([0.0, -1.0, 0.0]);
+        assert!(up[1] > down[1] * 2.0, "天空辐照应比地面亮：{up:?} vs {down:?}");
+    }
+
+    #[test]
+    fn s88_hdri_drives_sky_background_and_scene_lighting() {
+        let src = assets_dir().join("scenes/crystal_slice.scene");
+        let k = crate::kernel_scene::open_for_test(&src).expect("打开真实场景");
+        let mut r = SceneRenderer::new(Some(&assets_dir()));
+        let mut cam = k.cam;
+        cam.dist = 18_000.0;
+        r.settings = RenderSettings::preset(3);
+        r.settings.shadows = false;
+        r.settings.ssao = false;
+        r.settings.ibl = true;
+        r.settings.ibl_strength = 1.0;
+
+        // 程序化天空：背景透明（alpha 0）
+        let (proc_px, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        let corner = ((4 * 320 + 4) * 4) as usize;
+        assert_eq!(proc_px[corner + 3], 0, "程序化天空 + 透明背景时左上角应透明");
+
+        // 加载示例 HDRI：背景变成 HDRI 天空（不透明），几何受光也变
+        let msg = r.load_hdri("hdri/golden_hour.hdr").expect("加载示例 HDRI");
+        assert!(msg.contains("1024×512"), "状态文案应含尺寸：{msg}");
+        r.settings.hdri = "hdri/golden_hour.hdr".to_string();
+        let (hdri_px, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        assert_eq!(hdri_px[corner + 3], 255, "HDRI 天空背景应不透明");
+        // 天空上沿（高仰角，偏冷蓝）比地平线附近（暖橙）更暗
+        let px_at = |x: usize, y: usize| -> [u8; 4] {
+            let o = (y * 320 + x) * 4;
+            [hdri_px[o], hdri_px[o + 1], hdri_px[o + 2], hdri_px[o + 3]]
+        };
+        let top = px_at(4, 4);
+        let horiz = px_at(4, 46);
+        let sum_top: i32 = top[..3].iter().map(|v| *v as i32).sum();
+        let sum_horiz: i32 = horiz[..3].iter().map(|v| *v as i32).sum();
+        assert!(
+            sum_horiz > sum_top + 15,
+            "地平线暖橙应比上沿天顶亮：top={top:?}({sum_top}) horiz={horiz:?}({sum_horiz})"
+        );
+        // 几何像素（程序化渲染下 alpha=255 的像素）在 HDRI 下受光 / 反射明显不同
+        let mut changed = 0usize;
+        for (a, b) in proc_px.chunks_exact(4).zip(hdri_px.chunks_exact(4)) {
+            if a[3] != 255 {
+                continue;
+            }
+            let da = a[0] as i32 + a[1] as i32 + a[2] as i32;
+            let db = b[0] as i32 + b[1] as i32 + b[2] as i32;
+            if (da - db).abs() > 8 {
+                changed += 1;
+            }
+        }
+        assert!(changed > 200, "HDRI 应改变场景受光，实际变化像素 {changed}");
+
+        // 加载失败要报错且不残留旧环境；清空回到程序化天空
+        assert!(r.load_hdri("hdri/不存在.hdr").is_err());
+        assert!(r.hdri_status.contains("加载失败"), "{}", r.hdri_status);
+        let _ = r.load_hdri("");
+        assert!(r.hdri_status.contains("未加载"), "{}", r.hdri_status);
+    }
 }

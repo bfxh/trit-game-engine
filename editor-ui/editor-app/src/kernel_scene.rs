@@ -4159,7 +4159,12 @@ impl KernelScene {
                             crate::insp_pages::draw_libraries_page(ui, theme, &mut *shell.asset_libs);
                         }
                         ui_kit::inspector::Page::Builtin(4) => {
-                            let _ = crate::insp_pages::draw_render_page(ui, theme, &mut self.renderer.settings);
+                            let _ = crate::insp_pages::draw_render_page(
+                                ui,
+                                theme,
+                                &mut self.renderer.settings,
+                                &self.renderer.hdri_status,
+                            );
                         }
                         ui_kit::inspector::Page::Builtin(_) => {
                             crate::insp_pages::draw_libraries_page(ui, theme, &mut *shell.asset_libs);
@@ -4914,7 +4919,12 @@ ui.horizontal(|ui| {
                             crate::insp_pages::draw_libraries_page(ui, theme, &mut *shell.asset_libs);
                         }
                         ui_kit::inspector::Page::Builtin(4) => {
-                            let _ = crate::insp_pages::draw_render_page(ui, theme, &mut k.renderer.settings);
+                            let _ = crate::insp_pages::draw_render_page(
+                                ui,
+                                theme,
+                                &mut k.renderer.settings,
+                                &k.renderer.hdri_status,
+                            );
                         }
                         ui_kit::inspector::Page::Builtin(_) => {
                             crate::insp_pages::draw_libraries_page(ui, theme, &mut *shell.asset_libs);
@@ -5068,7 +5078,12 @@ ui.horizontal(|ui| {
                             crate::insp_pages::draw_libraries_page(ui, theme, &mut *shell.asset_libs);
                         }
                         ui_kit::inspector::Page::Builtin(4) => {
-                            let _ = crate::insp_pages::draw_render_page(ui, theme, &mut k.renderer.settings);
+                            let _ = crate::insp_pages::draw_render_page(
+                                ui,
+                                theme,
+                                &mut k.renderer.settings,
+                                &k.renderer.hdri_status,
+                            );
                         }
                         ui_kit::inspector::Page::Builtin(_) => {
                             crate::insp_pages::draw_libraries_page(ui, theme, &mut *shell.asset_libs);

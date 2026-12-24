@@ -1,6 +1,22 @@
 # 更新日志
 # 更新日志
 
+## v0.85.0 — 2026-12-24
+
+### 第 88 轮：HDRI 环境贴图（.hdr 解析 + 等距柱状天空背景 + 预滤波 mip + 辐照度图）
+- **Radiance RGBE（.hdr）解析**（`editor-app/src/render3d.rs` 新增 `parse_hdr_rgbe` / `EnvMap`）：
+  - 读 `#?RADIANCE` / `#?RGBE` 头与 `FORMAT=32-bit_rle_rgbe`（或 `32-bit_rle_xyze`）格式声明、`-Y H +X W` / `+Y H +X W` 等距柱状分辨率；支持**新式 RLE**（`2 2 hi lo` 行头 + 四通道游程/字面量）与**未压缩行**（宽 < 8 或普通平铺）；旧式 `1,1,1,count` RLE、截断、非 HDR、尺寸超限（>16384 或 >3200 万像素）等给出明确错误，不 panic、不做越界读。RGBE → 线性 f32（`m × 2^(e−136)`，单通道夹 0..64 防 HDR 火点）；大于 1024×512 的图先整数倍盒式降采样。
+  - 加载时构建：**预滤波 mip 链**（基图逐层 2×2 盒式下采样，最多 7 层 / 16×16）用于粗糙度高光；**32×16 余弦加权辐照度图**（每格 64 个 Hammersley 半球方向取平均）用于漫反射环境光。
+  - 等距柱状映射：`u = atan2(x,z)/2π + 0.5`、`v = 0.5 − asin(y)/π`（行 0 = 天顶 +Y，u=0.5 朝 +Z）；`sample_dir` 基图双线性（u 环绕 / v 钳制）、`irradiance` 辐照度图双线性、`specular(dir, roughness)` 按 `roughness × (mip 层数−1)` 在相邻两层 mip 间线性混合。取样用自写快速 `atan2` / `asin` 近似（误差 <0.002 rad，比 libm 省时）。
+- **渲染接入**：
+  - `RenderSettings` 新增 `hdri: String`（默认空 = 程序化天空；相对路径落在 assets 目录如 `"hdri/golden_hour.hdr"`，绝对路径直接用；`sanitized` 去首尾空白并截到 512 字符）；`key() -> [u32; 14]` 追加 HDRI 路径哈希；`ui.toml` `[render]` 新增 `hdri`，旧档自动默认空。`RenderSettings` 因此不再是 `Copy`（改 `Clone`）。
+  - `SceneRenderer` 新增 `env_map` / `env_loaded_path` / `pub hdri_status`、`load_hdri(path)`、`resolve_hdri_path`、`sync_env`；`paint()` 每帧比较 `settings.hdri` 变化才从磁盘加载（不反复读盘），失败清空环境并更新状态文案（不崩、不残留旧环境）。
+  - IBL 开且强度 > 0 且 HDRI 就绪时：**背景**按相机射线预填 HDRI 天空进 HDR（半分辨率取样 + 双线性放大，天空为不透明背景走曝光 / 泛光 / 暗角 / 色调映射，新增 `post_process_impl(..., env_bg)`，保留 `post_process` 兼容）；**漫反射**改用 HDRI 辐照度图（`shade(..., env, ...)`），**高光**改用 `EnvMap::specular(refl, roughness)`；未加载 HDRI 时保持程序化天空 + 程序化太阳光斑完全不变。IBL 关 = 环境光与 HDRI 天空一起停，回到上方「背景」设置。
+- **右栏「渲染」页「环境光（IBL）」卡**：新增 HDRI 路径输入框（留空提示「留空 = 程序化天空」）、`示例`（填 `hdri/golden_hour.hdr` 并开 IBL）/ `清除` chips、状态行（已加载显示尺寸 + 峰值亮度、失败红色提示、未加载灰色）；切换预设 / 恢复默认保留 HDRI 选择。**窗口级拖放**：把 `.hdr` 拖进窗口直接设为 HDRI 并开 IBL（Blender 式，不登记素材库），拖放提示同步更新。
+- **示例 HDRI 资产**：`assets/hdri/golden_hour.hdr`（1024×512 等距柱状 RGBE 新式 RLE，263 KB），由 `tools/gen_hdri_golden_hour.py` 纯程序化生成：金色黄昏天空（钴蓝天顶 → 暖橙地平）、低角度太阳光斑（方位 48° / 仰角 7.5°）、薄云带、深色地面与地平线反光。
+- **验收**：`cargo test -p editor-app -p editor-core -p ui-kit --offline`：editor-app **180 passed / 0 failed / 1 ignored**、editor-core **47 passed**、ui-kit **3 passed**；`cargo check -p editor-app --tests --offline` 0 warning。新增单测 4 个：`s88_hdr_rgbe_parses_flat_and_new_rle_rows`（未压缩行 / 新式 RLE / 截断 / 非 HDR 报错）、`s88_envmap_irradiance_and_specular_from_synthetic_sky`（方向互逆、辐照度朝天偏蓝、太阳亮点、粗糙度越光滑高光越集中）、`s88_golden_hour_hdr_loads_and_builds_env`（示例资产 1024×512、天顶蓝、太阳强光斑 >5、太阳侧地平更暖、天空辐照 > 地面）、`s88_hdri_drives_sky_background_and_scene_lighting`（真实 crystal_slice：程序化背景透明 → HDRI 背景 alpha 255 不透明、上沿天顶比地平线暗、几何受光 >200 像素变化、加载失败报错、清空恢复）。`insp_pages::tests::s83_render_settings_presets_and_sanitize` 补 HDRI 去空白 / 进缓存键 / 首尾空白不改键；`persist` 测试加 `hdri` 落盘与旧档默认。实拍 `shots/s88-01-hdri-golden-hour.png`（HDRI golden_hour：金色黄昏天空 + 太阳 + 暖色环境光，右栏 IBL 卡完整可见含「已加载 HDRI 1024×512 · 峰值亮度 20.1」，48.4 ms）与 `s88-02-hdri-procedural.png`（同一视角程序化天空：暮色渐变背景偏冷，34.9 ms）；两图视口约 93% 像素（44.9 万）明显变化，mean 90.6 / max 198。性能：初版 HDRI 渲染 101.6 ms，加快速三角近似 + 天空半分辨率取样后降到 48.4 ms（程序化 34.9 ms）。
+- **边界**：只支持 Radiance `.hdr`（RGBE，新式 RLE / 未压缩），不支持 `.exr` / `.png` / 旧式 RLE；无 HDRI 旋转 / 曝光参数（靠 IBL 强度调节）、无局部反射探针与遮挡；辐照度图 32×16 是低频近似，mip 预滤波是粗糙度近似（非 GGX 重要性采样卷积）。
+
 ## v0.84.0 — 2026-12-24
 
 ### 第 87 轮：程序化 IBL 环境光（天空渐变 + 太阳光斑 + 环境反射）

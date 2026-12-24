@@ -688,15 +688,21 @@ pub fn draw_map_page(ui: &mut Ui, theme: &Theme) -> Option<String> {
 }
 
 /// 右栏「渲染」页（v0.80.0，场景工作区第 5 个内置页）：编辑 `SceneRenderer.settings` 后处理参数。
+/// v0.85.0：`hdri_status` 显示 HDRI 环境贴图加载结果（由 `SceneRenderer` 维护）。
 /// 返回 true 表示有改动；缓存键自带 settings 指纹，下一帧视口自动重渲。
-pub fn draw_render_page(ui: &mut Ui, theme: &Theme, s: &mut RenderSettings) -> bool {
-    let before = s.sanitized();
+pub fn draw_render_page(
+    ui: &mut Ui,
+    theme: &Theme,
+    s: &mut RenderSettings,
+    hdri_status: &str,
+) -> bool {
+    let before = s.clone().sanitized();
     page_scroll(ui, |ui| {
         card(ui, theme, "渲染 · 后处理", Some("实时预览"), |ui| {
             insp::note(
                 ui,
                 theme,
-                "场景视口现在走线性 HDR 光栅化 + 后处理管线：主光方向阴影（PCSS 软阴影）→ SSAO 环境光遮蔽 → IBL 环境光 → 曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB。参数改完立刻重渲（相机 / 场景 / 设置都在缓存键里），偏好随 ui.toml 落盘。",
+                "场景视口走线性 HDR 光栅化 + 后处理管线：主光方向阴影（PCSS 软阴影）→ SSAO 环境光遮蔽 → IBL / HDRI 环境光 → 曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB。参数改完立刻重渲（相机 / 场景 / 设置都在缓存键里），偏好随 ui.toml 落盘。",
             );
         });
         ui.add_space(8.0);
@@ -706,7 +712,9 @@ pub fn draw_render_page(ui: &mut Ui, theme: &Theme, s: &mut RenderSettings) -> b
                 for (i, name) in RenderSettings::PRESETS.iter().enumerate() {
                     let cur = *s == RenderSettings::preset(i).sanitized();
                     if w::chip(ui, theme, name, cur).clicked() {
+                        let keep_hdri = s.hdri.clone();
                         *s = RenderSettings::preset(i);
+                        s.hdri = keep_hdri;
                     }
                 }
             });
@@ -791,7 +799,47 @@ pub fn draw_render_page(ui: &mut Ui, theme: &Theme, s: &mut RenderSettings) -> b
                 w::drag_value(ui, &mut s.ibl_strength, 0.01, 70.0);
                 ui.label(w::dim(theme, "0–2.0"));
             });
-            ui.label(w::dim(theme, "程序化天空环境光：暮色地平 / 蓝天顶 / 地面反弹 + 主光太阳光斑；漫反射接环境辐照、高光按粗糙度采样环境反射 × Fresnel。强度 0 回到固定环境光。"));
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "HDRI", 60.0);
+                let avail = ui.available_width().max(80.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut s.hdri)
+                        .hint_text("留空 = 程序化天空")
+                        .desired_width((avail - 86.0).max(80.0)),
+                );
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(10.0);
+                ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                // 示例 / 清除：示例路径相对 assets 目录；拖 .hdr 进窗口也会直接填这里。
+                let demo = "hdri/golden_hour.hdr";
+                if w::chip(ui, theme, "示例", s.hdri.trim() == demo).clicked() {
+                    s.hdri = demo.to_string();
+                    s.ibl = true;
+                }
+                if w::chip(ui, theme, "清除", s.hdri.trim().is_empty()).clicked() {
+                    s.hdri.clear();
+                }
+                ui.label(w::dim(theme, "或把 .hdr 拖进窗口"));
+            });
+            let status = if hdri_status.trim().is_empty() {
+                "未加载 HDRI（程序化天空）"
+            } else {
+                hdri_status
+            };
+            let status_col = if status.contains("失败") {
+                theme.colors.err
+            } else if status.starts_with("已加载") {
+                theme.colors.accent
+            } else {
+                theme.colors.text_3
+            };
+            ui.label(
+                RichText::new(status)
+                    .size(11.0)
+                    .color(status_col),
+            );
+            ui.label(w::dim(theme, "程序化天空：暮色地平 / 蓝天顶 / 地面反弹 + 主光太阳光斑。加载等距柱状 .hdr（Radiance RGBE）后：天空背景直接用 HDRI，预滤波 mip 链按粗糙度驱动高光反射，32×16 余弦辐照度图驱动漫反射；IBL 关 = 环境光与 HDRI 天空一起停，回到上面的背景。"));
         });
         ui.add_space(8.0);
         card(ui, theme, "泛光（Bloom）", None, |ui| {
@@ -823,11 +871,13 @@ pub fn draw_render_page(ui: &mut Ui, theme: &Theme, s: &mut RenderSettings) -> b
         ui.horizontal(|ui| {
             ui.add_space(10.0);
             if w::chip(ui, theme, "恢复默认", false).clicked() {
+                let keep_hdri = s.hdri.clone();
                 *s = RenderSettings::default();
+                s.hdri = keep_hdri;
             }
         });
     });
-    *s = s.sanitized();
+    *s = s.clone().sanitized();
     *s != before
 }
 
@@ -838,7 +888,7 @@ pub fn draw_render_page_temp(ui: &mut Ui, theme: &Theme) {
         .ctx()
         .data(|d| d.get_temp::<RenderSettings>(id))
         .unwrap_or_default();
-    let _ = draw_render_page(ui, theme, &mut s);
+    let _ = draw_render_page(ui, theme, &mut s, "");
     ui.ctx().data_mut(|d| d.insert_temp(id, s));
 }
 
@@ -937,6 +987,26 @@ impl EditorApp {
         let mut msgs: Vec<String> = Vec::new();
         for f in dropped {
             let Some(p) = f.path else { continue };
+            // v0.85.0：.hdr 拖进窗口 = 直接当 HDRI 环境贴图（Blender 式），不登记成素材库。
+            let is_hdr = p
+                .extension()
+                .map(|e| e.to_string_lossy().eq_ignore_ascii_case("hdr"))
+                .unwrap_or(false);
+            if is_hdr {
+                if let Some(k) = self.kernel.as_mut() {
+                    let full = p.display().to_string();
+                    k.renderer.settings.hdri = full.clone();
+                    k.renderer.settings.ibl = true;
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or(full);
+                    msgs.push(format!("HDRI 环境：{name}（下一帧加载）"));
+                } else {
+                    msgs.push("HDRI 需要先打开场景工作区".to_string());
+                }
+                continue;
+            }
             match self.add_asset_library_path(&p) {
                 Ok(m) => msgs.push(m),
                 Err(e) => msgs.push(format!("登记失败：{e}")),
@@ -977,14 +1047,14 @@ impl EditorApp {
                 p.text(
                     rect.center() - vec2(0.0, 12.0),
                     Align2::CENTER_CENTER,
-                    format!("松手登记 {} 个素材库（原位引用，不复制）", n),
+                    format!("松手登记素材库（.hdr 直接当 HDRI 天空）· 共 {} 个文件", n),
                     egui::FontId::proportional(15.0),
                     theme.colors.text_1,
                 );
                 p.text(
                     rect.center() + vec2(0.0, 14.0),
                     Align2::CENTER_CENTER,
-                    "文件夹 / 贴图 / 模型 / 特效 / .blend 都行 · 后端 `--backend import` 同样可登记",
+                    "文件夹 / 贴图 / 模型 / 特效 / .blend / .hdr（HDRI 天空）都行 · 后端 `--backend import` 同样可登记",
                     egui::FontId::proportional(11.0),
                     theme.colors.text_3,
                 );
@@ -1132,6 +1202,7 @@ mod tests {
             ssao_strength: f32::NAN,
             ibl: true,
             ibl_strength: f32::NAN,
+            hdri: "  hdri/golden_hour.hdr  ".to_string(),
         }
         .sanitized();
         assert_eq!(bad.exposure, 1.0);
@@ -1143,30 +1214,38 @@ mod tests {
         assert_eq!(bad.shadow_softness, 0.55);
         assert_eq!(bad.ssao_strength, 0.65);
         assert_eq!(bad.ibl_strength, 0.65);
+        assert_eq!(bad.hdri, "hdri/golden_hour.hdr", "HDRI 路径应去首尾空白");
         // 指纹：参数变化 → 键变化（含阴影 / SSAO 开关与强度）；+0.0 与 -0.0 归一后相同
         assert_ne!(d.key(), clean.key());
-        let mut no_sh = d;
+        let mut no_sh = d.clone();
         no_sh.shadows = false;
         assert_ne!(no_sh.key(), d.key());
-        let mut weak_sh = d;
+        let mut weak_sh = d.clone();
         weak_sh.shadow_strength = 0.3;
         assert_ne!(weak_sh.key(), d.key());
-        let mut sharp_sh = d;
+        let mut sharp_sh = d.clone();
         sharp_sh.shadow_softness = 0.0;
         assert_ne!(sharp_sh.key(), d.key());
-        let mut no_ao = d;
+        let mut no_ao = d.clone();
         no_ao.ssao = false;
         assert_ne!(no_ao.key(), d.key());
-        let mut weak_ao = d;
+        let mut weak_ao = d.clone();
         weak_ao.ssao_strength = 0.2;
         assert_ne!(weak_ao.key(), d.key());
-        let mut no_ibl = d;
+        let mut no_ibl = d.clone();
         no_ibl.ibl = false;
         assert_ne!(no_ibl.key(), d.key());
-        let mut weak_ibl = d;
+        let mut weak_ibl = d.clone();
         weak_ibl.ibl_strength = 0.2;
         assert_ne!(weak_ibl.key(), d.key());
-        let mut z = clean;
+        // v0.85.0：HDRI 路径进缓存键（换路径 → 重渲；首尾空白不算改动）
+        let mut with_hdri = d.clone();
+        with_hdri.hdri = "hdri/golden_hour.hdr".to_string();
+        assert_ne!(with_hdri.key(), d.key());
+        let mut same_hdri = with_hdri.clone();
+        same_hdri.hdri = "  hdri/golden_hour.hdr  ".to_string();
+        assert_eq!(same_hdri.key(), with_hdri.key());
+        let mut z = clean.clone();
         z.vignette = -0.0;
         assert_eq!(z.key(), clean.key());
     }

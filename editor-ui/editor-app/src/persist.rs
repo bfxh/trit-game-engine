@@ -824,7 +824,7 @@ impl UiSettings {
             render: app
                 .kernel
                 .as_ref()
-                .map(|k| k.renderer.settings)
+                .map(|k| k.renderer.settings.clone())
                 .unwrap_or_default(),
         }
     }
@@ -872,7 +872,7 @@ impl UiSettings {
         app.inspector = self.inspector.clone();
         app.inspector.last_sel = [usize::MAX; 3];
         if let Some(k) = app.kernel.as_mut() {
-            k.renderer.settings = self.render.sanitized();
+            k.renderer.settings = self.render.clone().sanitized();
         }
 
         let last = self.last_project.trim();
@@ -1158,17 +1158,19 @@ mod tests {
         use crate::render3d::RenderSettings;
         let mut st = UiSettings::default();
         st.render = RenderSettings::preset(1); // 电影
+        st.render.hdri = "hdri/golden_hour.hdr".to_string(); // v0.85.0：HDRI 路径随 ui.toml 落盘
         let text = toml::to_string(&st).unwrap();
         let back: UiSettings = toml::from_str(&text).unwrap();
         assert_eq!(back.render, st.render);
-        // 旧版 ui.toml 没有 [render]：缺字段回默认（色调映射开、透明背景）
+        // 旧版 ui.toml 没有 [render]：缺字段回默认（色调映射开、透明背景、无 HDRI）
         let old = text
             .lines()
-            .filter(|l| !l.starts_with("exposure") && !l.starts_with("tonemap") && !l.starts_with("bloom") && !l.starts_with("vignette") && !l.starts_with("bg") && !l.starts_with("shadow") && !l.starts_with("ssao") && !l.starts_with("ibl"))
+            .filter(|l| !l.starts_with("exposure") && !l.starts_with("tonemap") && !l.starts_with("bloom") && !l.starts_with("vignette") && !l.starts_with("bg") && !l.starts_with("shadow") && !l.starts_with("ssao") && !l.starts_with("ibl") && !l.starts_with("hdri"))
             .collect::<Vec<_>>()
             .join("\n");
         let parsed: UiSettings = toml::from_str(&old).unwrap();
         assert_eq!(parsed.render, RenderSettings::default());
+        assert!(parsed.render.hdri.is_empty());
     }
 
 }
