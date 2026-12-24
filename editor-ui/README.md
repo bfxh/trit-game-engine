@@ -4957,3 +4957,21 @@ ender.asset / prefab.source / prefab.base / name / transform → 外观资源 / 
 - 新增单测 3 个：`s89_ssr_blends_screen_space_reflection_into_glossy_pixels`（合成缓冲：强度 0 不改；粗糙度 1.0 不参与；光滑倾斜面把左侧亮块反射进平面，亮块自身不变）、`s89_ssr_changes_real_scene_glossy_surfaces`（真实场景 SSR 开 / 关改变光滑水晶像素）、`s89_hdri_rotation_aligns_sun_and_exposure_scales_env`（旋转还原恒等；旋转 140° 真实场景 >3000 像素变化；亮度 0.35 天空上沿 / 整体变暗）；`s83_render_settings_presets_and_sanitize` 补 SSR 开关 / 强度、HDRI 旋转 / 亮度进键、NaN 默认值、负角环绕 330° / 720° → 0°、亮度夹 8.0；`persist` roundtrip 补 4 个字段落盘与旧档默认。
 - 实拍：`shots/s89-01-ssr-on.png`（SSR 开 0.85，HUD 48.8 ms）、`s89-02-ssr-off.png`（SSR 关，HUD 45.6 ms；宽景 60 m 仅水晶簇 roughness 0.18 参与，3D 区域 18 像素 >4 / max 38，主要变化在晶簇中段）、`s89-03-hdri-rotated.png`（旋转 140.00 / 亮度 1.00：天空转粉紫暮霭、太阳离开视野、受光转冷，HUD 49.0 ms）、`s89-04-hdri-rot0.png`（旋转 0.00：金色黄昏 + 太阳，HUD 48.0 ms）；旋转对比 3D 区域 798×535 约 **81.4%** 像素 >12 色阶（34.8 万），mean 71.9 / max 261。
 - 边界：SSR 仅屏幕空间可见几何、单层反射（不递归）、roughness > 0.8 不参与、厚度按 5% 深度估计；HDRI 旋转 / 亮度无关键帧动画，亮度不作用于主光 / 补光；`ui.toml` 旧档缺新字段自动默认（SSR 开 0.65、旋转 0、亮度 1.0）。
+
+## §90 v0.87.0：大气雾（距离雾 + 指数高度衰减 + 太阳前向散射）
+
+### ① 大气雾（`render3d.rs`）
+
+- `apply_atmosphere_fog(hdr, depth, w, h, rs, eye, right, up, fwd, env)`：只作用于 `depth > 0` 的几何像素（天空背景保持原样），调用于 SSR（3.6）之后、后处理之前；全分辨率、按行带多线程（每像素独立，直接改行块）。
+- 消光：`σ = fog_density × 0.018 /m`；`τ = σ × [(1 − fog_falloff)·T + fog_falloff·∫exp(−y/H)dt]`，`H = 5 m`；沿视线解析积分 `∫ exp(−(eye_y + ray_y·t)/H) dt = exp(−eye_y/H)·(1 − exp(−k·T))/k`（`k = ray_y/H`，`|k| < 1e-4` 取 `exp(−eye_y/H)·T`），高度项夹 `[0, T]`；`f = 1 − exp(−τ)` 夹 `≤ 0.95`，`hdr = hdr·(1−f) + fog_col·f`。`T` 由深度 `z = 1/depth` 除以 `ray·fwd` 得世界距离（mm→m）。
+- 雾色：HDRI 启用时 16×9 网格采样「同方位、地平线上方 0.14（≈8°）」的辐射（`env_rotate_dir(hor, hdri_rot)` 后 `sample_dir` × `hdri_exposure`，夹 0..16），屏幕坐标双线性插值；无 HDRI 用 `bg_color(1/2, 0.62)` 暮色 / 夜空地平线色；再叠加主光前向散射 `s⁸ × fog_sun × 0.85 × KEY_COL`（s = ray·KEY_DIR，s²→s⁴→s⁸ 省 powf）。
+- `RenderSettings`：`fog: bool`（默认关）、`fog_density`（0–2.0，默认 0.45）、`fog_falloff`（0–1.0，默认 0.50）、`fog_sun`（0–1.0，默认 0.55）；均进 `key()` 与 `ui.toml` `[render]`；`RenderKey.settings` 扩为 `[u32; 22]`；预设「电影」`fog: true, 0.55 / 0.50 / 0.65`，其余默认关；`sanitized` 夹紧 / 非有限回默认。
+
+### ② UI 与测试 / 实拍
+
+- 「渲染」页：IBL 卡与泛光卡之间新增「大气雾」卡（雾 开 / 关 chips、密度 0–2.0、高度衰减 0–1.0、太阳散射 0–1.0 + 说明）；顶部管线说明更新为「… → SSAO → SSR → IBL / HDRI 环境光 → 大气雾 → 曝光 → …」。
+- `cargo test -p editor-app -p editor-core -p ui-kit --offline`：editor-app **185 passed / 0 failed / 1 ignored**、editor-core **47 passed**、ui-kit **3 passed**；`cargo check -p editor-app --tests --offline` 0 warning。版本 `0.87.0`（顶栏 `00.087.0`）。
+- 新增单测 2 个：`s90_fog_blends_distance_height_density_and_sun_scatter`（合成 32×24：天空不变；1 m 近处几乎不变、60 m 远处明显拉向暮色地平；密度 0.2 更轻；30 m 高空 falloff=1 几乎无雾、falloff=0 仍有距离雾；正对主光时前向散射提亮雾色）、`s90_fog_hazes_real_scene_geometry_not_sky`（真实 crystal_slice：透明天空像素 0 改动、几何像素 >3000 像素被雾改写）；`s83_render_settings_presets_and_sanitize` 补 4 字段进键 / NaN / 越界夹紧 / 电影预设默认开雾；`persist` roundtrip 补 4 字段落盘与旧档默认。
+- 实拍：`shots/s90-01-fog-on.png`（雾开 密度 0.60 / 高度衰减 0.50 / 太阳散射 0.55，右栏「大气雾」卡完整可见，HUD 53.0 ms）、`shots/s90-02-fog-off.png`（同视角雾关，HUD 48.3 ms）；3D 区域 798×535 约 **14.9%** 像素差异 >12（63,543 像素），mean 11.4 / max 232。
+- 边界：后处理前单次散射近似（无体积阴影 / 光柱、无时间累积）；雾色来自 HDRI 地平线或固定暮色地平线；特征高度固定 5 m；无动画 / 关键帧；雾默认关，旧 `ui.toml` 缺字段自动默认。
+

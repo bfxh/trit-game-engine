@@ -1,6 +1,19 @@
 # 更新日志
 # 更新日志
 
+## v0.87.0 — 2026-12-24
+
+### 第 90 轮：大气雾（距离雾 + 指数高度衰减 + 太阳前向散射 + HDRI 地平线雾色）
+- **大气雾核心**（`editor-app/src/render3d.rs` 新增 `apply_atmosphere_fog`）：
+  - 只雾化几何像素（`depth > 0`），天空背景保持原样；位置在 SSR（3.6）之后、后处理（4）之前（`rs.fog && rs.fog_density > 0.001`）。全分辨率、按行带多线程，每像素独立改行块。
+  - 消光：`σ = fog_density × 0.018 /m`，`τ = σ × [(1 − fog_falloff)·T + fog_falloff·∫exp(−y/H)dt]`，`H = 5 m`，世界高度由相机 `eye.y` 与视线 `ray.y` 解析积分 `∫ exp(−(eye_y + ray_y·t)/H) dt = exp(−eye_y/H)·(1 − exp(−k·T))/k`（`k = ray_y/H`，`|k| < 1e-4` 用极限 `exp(−eye_y/H)·T`），高度项夹到 `[0, T]` 防止穿地后密度发散；雾量 `f = 1 − exp(−τ)` 夹 `≤ 0.95`，混合 `hdr = hdr·(1−f) + fog_col·f`。
+  - 雾色：HDRI 启用时对 16×9 低分辨率网格取「同方位、地平线上方 0.14（≈8°）」的 HDRI 辐射（先按 `hdri_rot` 旋转方向、再乘 `hdri_exposure`，夹 0..16），按屏幕坐标双线性插值省采样；无 HDRI 用暮色地平线色 `bg_color(1/2, 0.62)`；再叠加主光方向（`KEY_DIR`）前向散射亮雾 `s⁸ × fog_sun × 0.85 × KEY_COL`（s = ray·KEY_DIR，四次方平方避免 powf）。
+  - `RenderSettings` 新增 `fog: bool`（默认关，旧场景观感不变）、`fog_density: f32`（0..=2.0，默认 0.45）、`fog_falloff: f32`（0..=1.0，默认 0.50）、`fog_sun: f32`（0..=1.0，默认 0.55）；均进 `key()` 与 `ui.toml` `[render]`；`RenderKey.settings` 扩为 `[u32; 22]`；预设「电影」开雾（密度 0.55 / 高度衰减 0.50 / 太阳散射 0.65），其余预设默认关。
+- **右栏「大气雾」卡**（`insp_pages.rs`）：IBL 卡与泛光卡之间；雾 开 / 关 chips、密度 0–2.0、高度衰减 0–1.0、太阳散射 0–1.0 + 说明；顶部管线说明更新为「… → IBL / HDRI 环境光 → 大气雾 → 曝光 → …」。
+- **验收**：`cargo test -p editor-app --offline` **185 passed / 0 failed / 1 ignored**、editor-core **47 passed**、ui-kit **3 passed**；`cargo check -p editor-app --tests --offline` 0 warning。新增单测 2 个：`s90_fog_blends_distance_height_density_and_sun_scatter`（合成 32×24：天空不变、1 m 近处几乎不变、60 m 远处明显拉向暮色地平；密度 0.2 更轻；30 m 高空 falloff=1 几乎无雾而 falloff=0 仍有距离雾；视线正对主光时雾色被前向散射提亮）、`s90_fog_hazes_real_scene_geometry_not_sky`（真实 crystal_slice：透明背景像素 0 改动、几何像素 >3000 像素被雾改写）；`insp_pages` 测试补 4 字段进键 / NaN 与越界夹紧 / 电影预设默认开雾；`persist` 测试补 4 字段落盘与旧档默认（关 / 0.45 / 0.50 / 0.55）。
+- **实拍**（电影预设 + PCSS + SSAO + SSR 0.85 + IBL 0.85 + `hdri/golden_hour.hdr` 旋转 0°）：`shots/s90-01-fog-on.png`（雾开 密度 0.60 / 高度衰减 0.50 / 太阳散射 0.55，右栏「大气雾」卡完整可见，HUD 53.0 ms，塔楼与地面沉入金色雾霭）、`shots/s90-02-fog-off.png`（同视角雾关，HUD 48.3 ms，地面回冷蓝、石塔清晰）；3D 区域 798×535 约 **14.9%** 像素差异 >12（63,543 像素），mean 11.4 / max 232。
+- **边界**：只在后处理前对几何像素做单次散射近似（无体积阴影 / 光柱、无时间累积）；雾色取自 HDRI 或固定暮色地平线，不是逐帧物理大气；高度特征高度固定 5 m；无雾动画 / 关键帧。
+
 ## v0.86.0 — 2026-12-24
 
 ### 第 89 轮：屏幕空间反射（SSR）+ HDRI 旋转与亮度（对齐太阳 / 主光）

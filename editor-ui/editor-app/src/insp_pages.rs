@@ -702,7 +702,7 @@ pub fn draw_render_page(
             insp::note(
                 ui,
                 theme,
-                "场景视口走线性 HDR 光栅化 + 后处理管线：主光方向阴影（PCSS 软阴影）→ SSAO 环境光遮蔽 → 屏幕空间反射（SSR）→ IBL / HDRI 环境光 → 曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB。参数改完立刻重渲（相机 / 场景 / 设置都在缓存键里），偏好随 ui.toml 落盘。",
+                "场景视口走线性 HDR 光栅化 + 后处理管线：主光方向阴影（PCSS 软阴影）→ SSAO 环境光遮蔽 → 屏幕空间反射（SSR）→ IBL / HDRI 环境光 → 大气雾 → 曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB。参数改完立刻重渲（相机 / 场景 / 设置都在缓存键里），偏好随 ui.toml 落盘。",
             );
         });
         ui.add_space(8.0);
@@ -868,6 +868,34 @@ pub fn draw_render_page(
                     .color(status_col),
             );
             ui.label(w::dim(theme, "程序化天空：暮色地平 / 蓝天顶 / 地面反弹 + 主光太阳光斑。加载等距柱状 .hdr（Radiance RGBE）后：天空背景直接用 HDRI，预滤波 mip 链按粗糙度驱动高光反射，32×16 余弦辐照度图驱动漫反射；旋转 0–360° 绕 +Y 对齐 HDRI 太阳与主光，亮度只缩放 HDRI 天空与环境光；IBL 关 = 环境光与 HDRI 天空一起停，回到上面的背景。"));
+        });
+        ui.add_space(8.0);
+        card(ui, theme, "大气雾", None, |ui| {
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "雾", 60.0);
+                if w::chip(ui, theme, "开", s.fog).clicked() {
+                    s.fog = true;
+                }
+                if w::chip(ui, theme, "关", !s.fog).clicked() {
+                    s.fog = false;
+                }
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "密度", 60.0);
+                w::drag_value(ui, &mut s.fog_density, 0.01, 70.0);
+                ui.label(w::dim(theme, "0–2.0"));
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "高度衰减", 60.0);
+                w::drag_value(ui, &mut s.fog_falloff, 0.01, 70.0);
+                ui.label(w::dim(theme, "0–1.0"));
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "太阳散射", 60.0);
+                w::drag_value(ui, &mut s.fog_sun, 0.01, 70.0);
+                ui.label(w::dim(theme, "0–1.0"));
+            });
+            ui.label(w::dim(theme, "只雾化几何像素（天空保持原样）：消光 σ = 密度 × 0.018/m，沿视线积分指数高度雾（特征高度 5 m，高度衰减 0 = 均匀距离雾）；雾色取 HDRI 地平线（无 HDRI 用暮色地平线），再叠加主光方向前向散射亮雾。"));
         });
         ui.add_space(8.0);
         card(ui, theme, "泛光（Bloom）", None, |ui| {
@@ -1236,6 +1264,10 @@ mod tests {
             ssr_strength: f32::NAN,
             hdri_rot: f32::NAN,
             hdri_exposure: f32::NAN,
+            fog: true,
+            fog_density: f32::NAN,
+            fog_falloff: f32::INFINITY,
+            fog_sun: -3.0,
         }
         .sanitized();
         assert_eq!(bad.exposure, 1.0);
@@ -1251,6 +1283,10 @@ mod tests {
         assert_eq!(bad.ssr_strength, 0.65, "SSR 强度 NaN 夹回默认");
         assert_eq!(bad.hdri_rot, 0.0, "HDRI 旋转 NaN 回 0");
         assert_eq!(bad.hdri_exposure, 1.0, "HDRI 亮度 NaN 回 1");
+        assert_eq!(bad.fog_density, 0.45, "雾密度 NaN 夹回默认");
+        assert_eq!(bad.fog_falloff, 0.50, "高度衰减 +∞ 非有限回默认");
+        assert_eq!(bad.fog_sun, 0.0, "太阳散射负数夹到 0");
+        assert!(!d.fog, "默认大气雾关");
         // 指纹：参数变化 → 键变化（含阴影 / SSAO 开关与强度）；+0.0 与 -0.0 归一后相同
         assert_ne!(d.key(), clean.key());
         let mut no_sh = d.clone();
@@ -1304,6 +1340,24 @@ mod tests {
         let mut bright = d.clone();
         bright.hdri_exposure = 99.0;
         assert_eq!(bright.sanitized().hdri_exposure, 8.0);
+        // v0.87.0：大气雾开关 / 密度 / 高度衰减 / 太阳散射进缓存键与夹紧
+        let mut fog = d.clone();
+        fog.fog = true;
+        assert_ne!(fog.key(), d.key());
+        let mut fog_d = d.clone();
+        fog_d.fog_density = 1.4;
+        assert_ne!(fog_d.key(), d.key());
+        let mut fog_f = d.clone();
+        fog_f.fog_falloff = 0.9;
+        assert_ne!(fog_f.key(), d.key());
+        let mut fog_s = d.clone();
+        fog_s.fog_sun = 0.2;
+        assert_ne!(fog_s.key(), d.key());
+        let mut fog_hi = d.clone();
+        fog_hi.fog_density = 9.0;
+        assert_eq!(fog_hi.sanitized().fog_density, 2.0);
+        let movie = RenderSettings::preset(1);
+        assert!(movie.fog && movie.fog_density > 0.0 && movie.fog_sun > 0.0, "电影预设默认开雾");
         let mut z = clean.clone();
         z.vignette = -0.0;
         assert_eq!(z.key(), clean.key());

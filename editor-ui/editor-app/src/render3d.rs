@@ -632,6 +632,14 @@ pub struct RenderSettings {
     pub hdri_rot: f32,
     /// HDRI 亮度（v0.86.0，0.1..8.0，默认 1.0）：只缩放 HDRI 天空背景与 HDRI 驱动的 IBL 辐照 / 高光。
     pub hdri_exposure: f32,
+    /// 大气雾（v0.87.0，默认关）：距离雾 + 指数高度衰减 + 太阳前向散射；雾色取 HDRI 地平线（无 HDRI 用暮色地平）。
+    pub fog: bool,
+    /// 雾密度（0..=2.0，默认 0.45；消光系数 = density × 0.018 /m）。
+    pub fog_density: f32,
+    /// 高度衰减（0..=1.0，默认 0.50；0 = 均匀距离雾，1 = 只保留贴地指数高度雾 H = 5 m）。
+    pub fog_falloff: f32,
+    /// 太阳前向散射强度（0..=1.0，默认 0.55；沿视线靠近主光方向的地平线亮雾）。
+    pub fog_sun: f32,
 }
 
 impl Default for RenderSettings {
@@ -655,6 +663,10 @@ impl Default for RenderSettings {
             ssr_strength: 0.65,
             hdri_rot: 0.0,
             hdri_exposure: 1.0,
+            fog: false,
+            fog_density: 0.45,
+            fog_falloff: 0.50,
+            fog_sun: 0.55,
         }
     }
 }
@@ -689,12 +701,15 @@ impl RenderSettings {
             0.0
         };
         self.hdri_exposure = f(self.hdri_exposure, 0.1, 8.0, 1.0);
+        self.fog_density = f(self.fog_density, 0.0, 2.0, 0.45);
+        self.fog_falloff = f(self.fog_falloff, 0.0, 1.0, 0.50);
+        self.fog_sun = f(self.fog_sun, 0.0, 1.0, 0.55);
         self.hdri = self.hdri.trim().chars().take(512).collect();
         self
     }
 
     /// 进缓存键用的整数指纹（f32 用位模式，+0.0 归一）。
-    pub fn key(&self) -> [u32; 18] {
+    pub fn key(&self) -> [u32; 22] {
         let s = self.clone().sanitized();
         let bits = |v: f32| if v == 0.0 { 0 } else { v.to_bits() };
         let hdri_key = if s.hdri.is_empty() {
@@ -723,6 +738,10 @@ impl RenderSettings {
             bits(s.ssr_strength),
             bits(s.hdri_rot),
             bits(s.hdri_exposure),
+            s.fog as u32,
+            bits(s.fog_density),
+            bits(s.fog_falloff),
+            bits(s.fog_sun),
         ]
     }
 
@@ -750,6 +769,10 @@ impl RenderSettings {
                 ssr_strength: 0.85,
                 hdri_rot: 0.0,
                 hdri_exposure: 1.0,
+                fog: true,
+                fog_density: 0.55,
+                fog_falloff: 0.50,
+                fog_sun: 0.65,
             },
             2 => Self {
                 exposure: 1.45,
@@ -770,6 +793,10 @@ impl RenderSettings {
                 ssr_strength: 0.50,
                 hdri_rot: 0.0,
                 hdri_exposure: 1.0,
+                fog: false,
+                fog_density: 0.45,
+                fog_falloff: 0.50,
+                fog_sun: 0.55,
             },
             3 => Self {
                 exposure: 1.0,
@@ -790,6 +817,10 @@ impl RenderSettings {
                 ssr_strength: 0.65,
                 hdri_rot: 0.0,
                 hdri_exposure: 1.0,
+                fog: false,
+                fog_density: 0.45,
+                fog_falloff: 0.50,
+                fog_sun: 0.55,
             },
             _ => Self::default(),
         }
@@ -1885,8 +1916,8 @@ struct RenderKey {
     h: u32,
     cam: [u32; 6],
     sig: u64,
-    /// v0.80.0：渲染设置指纹（改曝光 / 泛光 / 背景 / 阴影 / SSAO / IBL / HDRI / SSR / HDRI 旋转亮度等要重渲）。
-    settings: [u32; 18],
+    /// v0.80.0：渲染设置指纹（改曝光 / 泛光 / 背景 / 阴影 / SSAO / IBL / HDRI / SSR / 大气雾等要重渲）。
+    settings: [u32; 22],
 }
 
 #[derive(Clone)]
@@ -2140,6 +2171,163 @@ impl ShadowMap {
         }
         lit / total
     }
+}
+
+/// 大气雾（v0.87.0）：距离雾 + 指数高度衰减 + 太阳前向散射，只作用于几何像素（`depth > 0`，天空保持原样）。
+/// - 雾色：HDRI 启用时取同一方位、地平线上方一点（0.14 ≈ 8°）的 HDRI 辐射 × 亮度（16×9 低分辨率网格
+///   双线性插值，省采样），否则取背景地平线色（暮色 / 夜空）；再叠加沿主光方向的前向散射高光（8 次幂）。
+/// - 消光：σ = fog_density × 0.018 /m；`τ = σ × [(1−falloff)·T + falloff·∫exp(−y/H)dt]`，H = 5 m，
+///   y 取世界高度（mm→m，地平面 y = 0）。雾量 `f = 1 − exp(−τ)`（夹 ≤ 0.95），
+///   `hdr = hdr·(1−f) + fog_col·f`。
+/// 全分辨率、按行带多线程（每像素独立）。
+#[allow(clippy::too_many_arguments)]
+fn apply_atmosphere_fog(
+    hdr: &mut [f32],
+    depth: &[f32],
+    w: u32,
+    h: u32,
+    rs: &RenderSettings,
+    eye: [f32; 3],
+    right: [f32; 3],
+    up: [f32; 3],
+    fwd: [f32; 3],
+    env: Option<&EnvMap>,
+) {
+    let wu = w as usize;
+    let hu = h as usize;
+    let density = rs.fog_density.clamp(0.0, 2.0);
+    if density <= 1e-4 || wu == 0 || hu == 0 {
+        return;
+    }
+    let falloff = rs.fog_falloff.clamp(0.0, 1.0);
+    let sun_k = rs.fog_sun.clamp(0.0, 1.0);
+    let wf = w as f32;
+    let hf = h as f32;
+    let aspect = (wf / hf).max(0.05);
+    // 1) 低分辨率雾色网格（16×9）：HDRI 地平线辐射 / 背景地平线色。
+    const GW: usize = 16;
+    const GH: usize = 9;
+    let mut grid = [[0.0f32; 3]; GW * GH];
+    for gy in 0..GH {
+        let v = (gy as f32 + 0.5) / GH as f32;
+        let ndcy = (1.0 - 2.0 * v) * TAN_HALF_FOV;
+        for gx in 0..GW {
+            let u = (gx as f32 + 0.5) / GW as f32;
+            let ndcx = (2.0 * u - 1.0) * TAN_HALF_FOV * aspect;
+            let mut d = [
+                fwd[0] + right[0] * ndcx + up[0] * ndcy,
+                fwd[1] + right[1] * ndcx + up[1] * ndcy,
+                fwd[2] + right[2] * ndcx + up[2] * ndcy,
+            ];
+            let dl = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
+            d = [d[0] / dl, d[1] / dl, d[2] / dl];
+            let hd = [d[0], 0.14, d[2]];
+            let hl = (hd[0] * hd[0] + hd[1] * hd[1] + hd[2] * hd[2]).sqrt().max(1e-6);
+            let hor = [hd[0] / hl, hd[1] / hl, hd[2] / hl];
+            let c = if let Some(env) = env {
+                let s = env.sample_dir(env_rotate_dir(hor, rs.hdri_rot));
+                let ex = rs.hdri_exposure;
+                [s[0] * ex, s[1] * ex, s[2] * ex]
+            } else {
+                let bg = if rs.bg == 2 { 2 } else { 1 };
+                bg_color(bg, 0.62)
+            };
+            grid[gy * GW + gx] = [
+                c[0].clamp(0.0, 16.0),
+                c[1].clamp(0.0, 16.0),
+                c[2].clamp(0.0, 16.0),
+            ];
+        }
+    }
+    let eye_y_m = eye[1] / 1000.0;
+    // 高度雾特征高度 H = 5 m（场景地面在 y = 0）。
+    const H_M: f32 = 5.0;
+    let sigma = density * 0.018;
+    let ld = {
+        let l = (KEY_DIR[0] * KEY_DIR[0] + KEY_DIR[1] * KEY_DIR[1] + KEY_DIR[2] * KEY_DIR[2])
+            .sqrt()
+            .max(1e-6);
+        [KEY_DIR[0] / l, KEY_DIR[1] / l, KEY_DIR[2] / l]
+    };
+    let bands = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8);
+    let bands = bands.min(hu).max(1);
+    let band_rows = (hu + bands - 1) / bands;
+    std::thread::scope(|scope| {
+        for (bi, (cb, db)) in hdr
+            .chunks_mut(band_rows * wu * 3)
+            .zip(depth.chunks(band_rows * wu))
+            .enumerate()
+        {
+            let y0 = bi * band_rows;
+            let rows = (cb.len() / (wu * 3)).min(db.len() / wu);
+            scope.spawn(move || {
+                for r in 0..rows {
+                    let y = y0 + r;
+                    let ndcy = (1.0 - 2.0 * (y as f32 + 0.5) / hf) * TAN_HALF_FOV;
+                    let gy = ((y as f32 + 0.5) / hf * GH as f32 - 0.5).clamp(0.0, GH as f32 - 1.0);
+                    let gy0 = gy.floor() as usize;
+                    let gy1 = (gy0 + 1).min(GH - 1);
+                    let ty = gy - gy0 as f32;
+                    for x in 0..wu {
+                        let di = r * wu + x;
+                        let d = db[di];
+                        if d <= 0.0 {
+                            continue;
+                        }
+                        let z_mm = 1.0 / d;
+                        let ndcx = (2.0 * (x as f32 + 0.5) / wf - 1.0) * TAN_HALF_FOV * aspect;
+                        let mut ray = [
+                            fwd[0] + right[0] * ndcx + up[0] * ndcy,
+                            fwd[1] + right[1] * ndcx + up[1] * ndcy,
+                            fwd[2] + right[2] * ndcx + up[2] * ndcy,
+                        ];
+                        let rl = (ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2])
+                            .sqrt()
+                            .max(1e-6);
+                        ray = [ray[0] / rl, ray[1] / rl, ray[2] / rl];
+                        let cf = (ray[0] * fwd[0] + ray[1] * fwd[1] + ray[2] * fwd[2]).max(0.05);
+                        let t_m = z_mm / cf / 1000.0;
+                        // 沿视线的指数高度雾光学厚度积分：∫ exp(-(eye_y + ray_y·t)/H) dt。
+                        let k = ray[1] / H_M;
+                        let base = (-eye_y_m / H_M).exp();
+                        let i_h = if k.abs() > 1e-4 {
+                            base * (1.0 - (-k * t_m).exp()) / k
+                        } else {
+                            base * t_m
+                        };
+                        let eff = t_m * (1.0 - falloff) + i_h.clamp(0.0, t_m) * falloff;
+                        let tau = sigma * eff;
+                        let f = (1.0 - (-tau).exp()).clamp(0.0, 0.95);
+                        if f < 1e-4 {
+                            continue;
+                        }
+                        let gx = ((x as f32 + 0.5) / wf * GW as f32 - 0.5).clamp(0.0, GW as f32 - 1.0);
+                        let gx0 = gx.floor() as usize;
+                        let gx1 = (gx0 + 1).min(GW - 1);
+                        let tx = gx - gx0 as f32;
+                        let p00 = grid[gy0 * GW + gx0];
+                        let p10 = grid[gy0 * GW + gx1];
+                        let p01 = grid[gy1 * GW + gx0];
+                        let p11 = grid[gy1 * GW + gx1];
+                        let s = (ray[0] * ld[0] + ray[1] * ld[1] + ray[2] * ld[2]).max(0.0);
+                        let s2 = s * s;
+                        let s4 = s2 * s2;
+                        let glow = s4 * s4 * sun_k * 0.85;
+                        let o = (r * wu + x) * 3;
+                        for ch in 0..3 {
+                            let top = p00[ch] + (p10[ch] - p00[ch]) * tx;
+                            let bot = p01[ch] + (p11[ch] - p01[ch]) * tx;
+                            let fc = (top + (bot - top) * ty) + KEY_COL[ch] * glow;
+                            cb[o + ch] = cb[o + ch] * (1.0 - f) + fc * f;
+                        }
+                    }
+                }
+            });
+        }
+    });
 }
 
 pub struct SceneRenderer {
@@ -2815,6 +3003,10 @@ impl SceneRenderer {
         // 3.6) 屏幕空间反射（v0.86.0）：光滑 / 金属表面反射屏幕内可见的场景几何。
         if rs.ssr && rs.ssr_strength > 0.001 {
             apply_ssr(&mut hdr, &depth, &normals, &gloss, w, h, rs.ssr_strength);
+        }
+        // 3.7) 大气雾（v0.87.0）：距离雾 + 指数高度衰减 + 太阳前向散射，只雾化几何像素。
+        if rs.fog && rs.fog_density > 0.001 {
+            apply_atmosphere_fog(&mut hdr, &depth, w, h, &rs, eye, right, up, fwd, env_active);
         }
         // 4) 后处理：曝光 → 泛光 → 暗角 → 色调映射 → sRGB8（v0.80.0）。
         //    v0.85.0：HDRI 启用时背景已预填天空辐射，走 env_bg 分支。
@@ -4020,6 +4212,140 @@ mod tests {
         assert!(
             ld * 10 < lb * 9,
             "HDRI 亮度 0.35 应让整体画面变暗（base={lb}, dim={ld}）"
+        );
+    }
+
+    #[test]
+    fn s90_fog_blends_distance_height_density_and_sun_scatter() {
+        // 合成 32×24 缓冲：左侧近处几何（z=1m）、右侧远处几何（z=60m）、其余天空（depth=0）。
+        let (w, h) = (32u32, 24u32);
+        let n = (w * h) as usize;
+        let mut hdr = vec![0.0f32; n * 3];
+        let mut depth = vec![0.0f32; n];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let i = y * w as usize + x;
+                if (2..8).contains(&x) && (8..16).contains(&y) {
+                    depth[i] = 1.0 / 1000.0; // 1 m
+                    hdr[i * 3] = 0.8;
+                    hdr[i * 3 + 1] = 0.8;
+                    hdr[i * 3 + 2] = 0.8;
+                } else if (20..28).contains(&x) && (8..16).contains(&y) {
+                    depth[i] = 1.0 / 60_000.0; // 60 m
+                    hdr[i * 3] = 0.8;
+                    hdr[i * 3 + 1] = 0.8;
+                    hdr[i * 3 + 2] = 0.8;
+                } else {
+                    hdr[i * 3] = 0.2; // 天空：不应被雾改动
+                    hdr[i * 3 + 1] = 0.1;
+                    hdr[i * 3 + 2] = 0.05;
+                }
+            }
+        }
+        let base = hdr.clone();
+        let mut rs = RenderSettings::default();
+        rs.bg = 1;
+        rs.fog = true;
+        rs.fog_density = 1.0;
+        rs.fog_falloff = 0.0;
+        rs.fog_sun = 0.0;
+        let eye_low = [0.0f32, 0.0, 0.0];
+        let r = [1.0f32, 0.0, 0.0];
+        let u = [0.0f32, 1.0, 0.0];
+        let f = [0.0f32, 0.0, 1.0];
+        let near = (12 * w as usize + 5) * 3;
+        let far = (12 * w as usize + 24) * 3;
+        let sky = 0usize;
+        // 1) 均匀距离雾（眼睛贴地，height 分量 = 全密度）：近处几乎不变、远处明显变暗、天空不变
+        let mut a = hdr.clone();
+        apply_atmosphere_fog(&mut a, &depth, w, h, &rs, eye_low, r, u, f, None);
+        assert_eq!(&a[sky * 3..sky * 3 + 3], &base[sky * 3..sky * 3 + 3], "天空像素不应被雾改动");
+        assert!(a[near] > 0.75, "1 m 近处雾量应很小（r={}）", a[near]);
+        assert!(a[far] < 0.55, "60 m 远处应被雾明显拉向暮色地平（r={}）", a[far]);
+        assert!(a[far] < a[near] - 0.15, "越远雾越浓");
+        // 2) 密度越大 → 远处越靠向雾色
+        let mut rs_thin = rs.clone();
+        rs_thin.fog_density = 0.2;
+        let mut thin = hdr.clone();
+        apply_atmosphere_fog(&mut thin, &depth, w, h, &rs_thin, eye_low, r, u, f, None);
+        assert!(thin[far] > a[far] + 0.1, "低密度雾应更轻（thin={}, dense={}）", thin[far], a[far]);
+        // 3) 高度衰减：相机在 30 m 高空平视 → 贴地指数高度雾几乎为零（falloff=1 比 falloff=0 轻得多）
+        let eye_high = [0.0f32, 30_000.0, 0.0];
+        let mut rs_hi = rs.clone();
+        rs_hi.fog_falloff = 1.0;
+        let mut alt = hdr.clone();
+        apply_atmosphere_fog(&mut alt, &depth, w, h, &rs_hi, eye_high, r, u, f, None);
+        assert!(alt[far] > 0.7, "30 m 高空只有高度雾时应几乎无雾（r={}）", alt[far]);
+        let mut rs_lo = rs.clone();
+        rs_lo.fog_falloff = 0.0;
+        let mut alt0 = hdr.clone();
+        apply_atmosphere_fog(&mut alt0, &depth, w, h, &rs_lo, eye_high, r, u, f, None);
+        assert!(alt0[far] < 0.55, "falloff=0 时高空同样有距离雾");
+        // 4) 太阳前向散射：视线正对主光时远处雾色被明显提亮
+        let ld = {
+            let l = (KEY_DIR[0] * KEY_DIR[0] + KEY_DIR[1] * KEY_DIR[1] + KEY_DIR[2] * KEY_DIR[2]).sqrt();
+            [KEY_DIR[0] / l, KEY_DIR[1] / l, KEY_DIR[2] / l]
+        };
+        let r_sun = {
+            let c = [ld[2], 0.0, -ld[0]]; // up × fwd
+            let l = (c[0] * c[0] + c[2] * c[2]).sqrt().max(1e-6);
+            [c[0] / l, 0.0, c[2] / l]
+        };
+        let u_sun = [
+            ld[1] * r_sun[2] - ld[2] * r_sun[1],
+            ld[2] * r_sun[0] - ld[0] * r_sun[2],
+            ld[0] * r_sun[1] - ld[1] * r_sun[0],
+        ];
+        let mut rs_sun = rs.clone();
+        rs_sun.fog_sun = 1.0;
+        let mut sun = hdr.clone();
+        apply_atmosphere_fog(&mut sun, &depth, w, h, &rs_sun, eye_low, r_sun, u_sun, ld, None);
+        assert!(
+            sun[far] > a[far] + 0.15,
+            "正对主光时远处雾应被前向散射提亮（sun={}, nosun={}）",
+            sun[far],
+            a[far]
+        );
+    }
+
+    #[test]
+    fn s90_fog_hazes_real_scene_geometry_not_sky() {
+        let src = assets_dir().join("scenes/crystal_slice.scene");
+        let k = crate::kernel_scene::open_for_test(&src).expect("打开真实场景");
+        let mut r = SceneRenderer::new(Some(&assets_dir()));
+        let cam = k.cam;
+        r.settings = RenderSettings::preset(3); // bg 0 透明，方便区分几何（alpha 255）与天空（alpha 0）
+        r.settings.shadows = false;
+        r.settings.ssao = false;
+        r.settings.ibl = false;
+        r.settings.ssr = false;
+        r.settings.fog = false;
+        let (off, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        r.settings.fog = true;
+        r.settings.fog_density = 1.1;
+        r.settings.fog_falloff = 0.5;
+        r.settings.fog_sun = 0.5;
+        let (on, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        let mut geo_changed = 0usize;
+        let mut sky_changed = 0usize;
+        let mut sum_diff = 0i64;
+        for (a, b) in off.chunks_exact(4).zip(on.chunks_exact(4)) {
+            let d = (a[0] as i32 - b[0] as i32).abs()
+                + (a[1] as i32 - b[1] as i32).abs()
+                + (a[2] as i32 - b[2] as i32).abs();
+            if a[3] == 255 {
+                if d > 4 {
+                    geo_changed += 1;
+                    sum_diff += d as i64;
+                }
+            } else if d > 0 {
+                sky_changed += 1;
+            }
+        }
+        assert_eq!(sky_changed, 0, "透明天空像素不应被雾改动");
+        assert!(
+            geo_changed > 3000,
+            "真实场景几何应被大气雾大范围改写（changed={geo_changed}, diff={sum_diff}）"
         );
     }
 }
