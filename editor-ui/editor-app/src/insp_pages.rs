@@ -689,12 +689,14 @@ pub fn draw_map_page(ui: &mut Ui, theme: &Theme) -> Option<String> {
 
 /// 右栏「渲染」页（v0.80.0，场景工作区第 5 个内置页）：编辑 `SceneRenderer.settings` 后处理参数。
 /// v0.85.0：`hdri_status` 显示 HDRI 环境贴图加载结果（由 `SceneRenderer` 维护）。
+/// v0.88.0：`probe_status` 显示反射探针捕获结果（由 `SceneRenderer` 维护）。
 /// 返回 true 表示有改动；缓存键自带 settings 指纹，下一帧视口自动重渲。
 pub fn draw_render_page(
     ui: &mut Ui,
     theme: &Theme,
     s: &mut RenderSettings,
     hdri_status: &str,
+    probe_status: &str,
 ) -> bool {
     let before = s.clone().sanitized();
     page_scroll(ui, |ui| {
@@ -702,7 +704,7 @@ pub fn draw_render_page(
             insp::note(
                 ui,
                 theme,
-                "场景视口走线性 HDR 光栅化 + 后处理管线：主光方向阴影（PCSS 软阴影）→ SSAO 环境光遮蔽 → 屏幕空间反射（SSR）→ IBL / HDRI 环境光 → 大气雾 → 曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB。参数改完立刻重渲（相机 / 场景 / 设置都在缓存键里），偏好随 ui.toml 落盘。",
+                "场景视口走线性 HDR 光栅化 + 后处理管线：主光方向阴影（PCSS 软阴影）→ SSAO 环境光遮蔽 → 屏幕空间反射（SSR）→ IBL / HDRI / 反射探针环境光 → 大气雾 → 曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB。参数改完立刻重渲（相机 / 场景 / 设置都在缓存键里），偏好随 ui.toml 落盘。",
             );
         });
         ui.add_space(8.0);
@@ -870,6 +872,47 @@ pub fn draw_render_page(
             ui.label(w::dim(theme, "程序化天空：暮色地平 / 蓝天顶 / 地面反弹 + 主光太阳光斑。加载等距柱状 .hdr（Radiance RGBE）后：天空背景直接用 HDRI，预滤波 mip 链按粗糙度驱动高光反射，32×16 余弦辐照度图驱动漫反射；旋转 0–360° 绕 +Y 对齐 HDRI 太阳与主光，亮度只缩放 HDRI 天空与环境光；IBL 关 = 环境光与 HDRI 天空一起停，回到上面的背景。"));
         });
         ui.add_space(8.0);
+        card(ui, theme, "反射探针", None, |ui| {
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "探针", 60.0);
+                if w::chip(ui, theme, "开", s.probe).clicked() {
+                    s.probe = true;
+                }
+                if w::chip(ui, theme, "关", !s.probe).clicked() {
+                    s.probe = false;
+                }
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "位置 X", 60.0);
+                w::drag_value(ui, &mut s.probe_x, 50.0, 70.0);
+                ui.label(w::dim(theme, "mm"));
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "位置 Y", 60.0);
+                w::drag_value(ui, &mut s.probe_y, 50.0, 70.0);
+                ui.label(w::dim(theme, "mm"));
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "位置 Z", 60.0);
+                w::drag_value(ui, &mut s.probe_z, 50.0, 70.0);
+                ui.label(w::dim(theme, "mm"));
+            });
+            let pstatus = if probe_status.trim().is_empty() {
+                "未启用反射探针（用 HDRI / 程序化环境）"
+            } else {
+                probe_status
+            };
+            let pcol = if pstatus.contains("失败") {
+                theme.colors.err
+            } else if pstatus.starts_with("已捕获") {
+                theme.colors.accent
+            } else {
+                theme.colors.text_3
+            };
+            ui.label(RichText::new(pstatus).size(11.0).color(pcol));
+            ui.label(w::dim(theme, "开启后从探针位置朝 6 个轴向各渲一张 48×48 简版视图（关阴影 / SSAO / SSR / 雾 / 泛光 / 色调映射），重投影成 64×32 等距柱状环境（预滤波 mip + 辐照度）驱动所有物体的 IBL 漫反射与高光反射；天空背景仍按 HDRI / 程序化背景。位置默认 (0, 1600, 0) mm ≈ 水晶簇中心；场景 / 位置 / HDRI 参数变化才重新捕获。"));
+        });
+        ui.add_space(8.0);
         card(ui, theme, "大气雾", None, |ui| {
             ui.horizontal(|ui| {
                 w::prop_label(ui, theme, "雾", 60.0);
@@ -944,7 +987,7 @@ pub fn draw_render_page_temp(ui: &mut Ui, theme: &Theme) {
         .ctx()
         .data(|d| d.get_temp::<RenderSettings>(id))
         .unwrap_or_default();
-    let _ = draw_render_page(ui, theme, &mut s, "");
+    let _ = draw_render_page(ui, theme, &mut s, "", "");
     ui.ctx().data_mut(|d| d.insert_temp(id, s));
 }
 
@@ -1268,6 +1311,10 @@ mod tests {
             fog_density: f32::NAN,
             fog_falloff: f32::INFINITY,
             fog_sun: -3.0,
+            probe: true,
+            probe_x: f32::NAN,
+            probe_y: 999_999.0,
+            probe_z: f32::INFINITY,
         }
         .sanitized();
         assert_eq!(bad.exposure, 1.0);
@@ -1286,6 +1333,11 @@ mod tests {
         assert_eq!(bad.fog_density, 0.45, "雾密度 NaN 夹回默认");
         assert_eq!(bad.fog_falloff, 0.50, "高度衰减 +∞ 非有限回默认");
         assert_eq!(bad.fog_sun, 0.0, "太阳散射负数夹到 0");
+        assert_eq!(bad.probe_x, 0.0, "探针 X NaN 回默认 0");
+        assert_eq!(bad.probe_y, 200_000.0, "探针 Y 越界夹到 200000");
+        assert_eq!(bad.probe_z, 0.0, "探针 Z 非有限回默认 0");
+        assert!(!d.probe, "默认反射探针关");
+        assert_eq!((d.probe_x, d.probe_y, d.probe_z), (0.0, 1600.0, 0.0), "探针默认位置 (0,1600,0)");
         assert!(!d.fog, "默认大气雾关");
         // 指纹：参数变化 → 键变化（含阴影 / SSAO 开关与强度）；+0.0 与 -0.0 归一后相同
         assert_ne!(d.key(), clean.key());
@@ -1358,6 +1410,23 @@ mod tests {
         assert_eq!(fog_hi.sanitized().fog_density, 2.0);
         let movie = RenderSettings::preset(1);
         assert!(movie.fog && movie.fog_density > 0.0 && movie.fog_sun > 0.0, "电影预设默认开雾");
+        // v0.88.0：反射探针开关与位置进缓存键与夹紧
+        let mut pr = d.clone();
+        pr.probe = true;
+        assert_ne!(pr.key(), d.key());
+        let mut prx = d.clone();
+        prx.probe_x = 1200.0;
+        assert_ne!(prx.key(), d.key());
+        let mut pry = d.clone();
+        pry.probe_y = 2200.0;
+        assert_ne!(pry.key(), d.key());
+        let mut prz = d.clone();
+        prz.probe_z = -900.0;
+        assert_ne!(prz.key(), d.key());
+        let mut pr_hi = d.clone();
+        pr_hi.probe_x = -999_999.0;
+        assert_eq!(pr_hi.sanitized().probe_x, -200_000.0);
+        assert!(!RenderSettings::preset(1).probe, "电影预设默认不开探针，保留 HDRI 环境");
         let mut z = clean.clone();
         z.vignette = -0.0;
         assert_eq!(z.key(), clean.key());

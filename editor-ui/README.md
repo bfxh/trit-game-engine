@@ -4975,3 +4975,21 @@ ender.asset / prefab.source / prefab.base / name / transform → 外观资源 / 
 - 实拍：`shots/s90-01-fog-on.png`（雾开 密度 0.60 / 高度衰减 0.50 / 太阳散射 0.55，右栏「大气雾」卡完整可见，HUD 53.0 ms）、`shots/s90-02-fog-off.png`（同视角雾关，HUD 48.3 ms）；3D 区域 798×535 约 **14.9%** 像素差异 >12（63,543 像素），mean 11.4 / max 232。
 - 边界：后处理前单次散射近似（无体积阴影 / 光柱、无时间累积）；雾色来自 HDRI 地平线或固定暮色地平线；特征高度固定 5 m；无动画 / 关键帧；雾默认关，旧 `ui.toml` 缺字段自动默认。
 
+## §91 v0.88.0：反射探针（6 面场景捕获 → 64×32 环境贴图驱动 IBL 漫反射 / 高光反射）
+
+### ① 探针捕获与着色（`render3d.rs`）
+
+- `render_pixels_view(scene, subset, eye, right, up, fwd, tan_half, rs, w, h)`：把原 `render_pixels_subset` 的相机 / 投影 / HDRI 天空预填参数化（`project` 与天空预填里的 `TAN_HALF_FOV` 改 `tan_half`，设置可外部传入）；`render_pixels_subset` 变为 OrbitCam + `TAN_HALF_FOV` + `self.settings` 的薄包装。
+- `capture_probe(scene, pos)`：±X / ±Y / ±Z 六面各渲 48×48（`tan_half = 1.0` = 90° 立方体面）简版视图（关阴影 / SSAO / SSR / 雾 / 泛光 / 暗角 / 色调映射，曝光 1.0，背景不透明暮色渐变；HDRI 开时照常进捕获）；每面 `right = up × fwd`、`up' = fwd × right`；64×32 等距柱状方向 `env_uv_to_dir(u,v)` → 取点积最大的面 → `dr = d·right / d·fwd`、`du = d·up / d·fwd` 反投影到面像素（中心对齐 `(ndc·0.5+0.5)·S − 0.5`）双线性采样 RGB → sRGB→线性 ×2.5（查表，夹 0..16）→ `EnvMap::from_rgb(64, 32, px)` 建 mip 链 + 32×16 辐照度图。
+- `SceneRenderer`：`probe_map`、`probe_key: Option<[u32; 11]>`、`pub probe_status`；`sync_probe(scene)` 在 `paint` 开头 `sync_env` 之后调用：关闭 → 清缓存 +「未启用反射探针（用 HDRI / 程序化环境）」；指纹 `probe_key_of` = 场景签名（`scene_sig` 低 / 高 32 位）+ `probe_x/y/z` 位模式 + HDRI 路径 FNV 哈希 + `hdri_rot` + `hdri_exposure` + `ibl` + `ibl_strength` + `bg`；相同指纹复用，变化才重捕获（状态「已捕获 64×32 · 6 面 48² · N ms」）。
+- 着色选择：`probe_active = rs.probe && probe_map.is_some() && probe_key == Some(probe_key_of(scene, &rs))`；`shade_env = probe_active ? probe_map : env_active` 传给 `RasterCtx.env`；`ibl_strength = rs.ibl ? rs.ibl_strength : (probe_active ? 1.0 : 0.0)`；天空预填 / `apply_atmosphere_fog` / `post_process_impl` 的 `env_bg` 仍用原 `env_active`（背景与雾色不变）。未 sync 时 `probe_key = None` → 自动回退原着色，不崩。
+
+### ② 设置 / UI / 测试 / 实拍
+
+- `RenderSettings`：`probe: bool`（默认关）、`probe_x`（默认 0，夹 ±200000）、`probe_y`（默认 1600）、`probe_z`（默认 0）；非有限回默认；均进 `key()`（`[u32; 26]`）与 `ui.toml` `[render]`；四个预设 `probe: false` + 位置 (0, 1600, 0)。
+- 右栏「渲染」页：IBL 卡与大气雾卡之间新增「反射探针」卡（探针 开 / 关、位置 X / Y / Z 步进 50 mm、状态文案 accent / err 着色 + 说明）；`draw_render_page` 增参 `probe_status: &str`，`kernel_scene.rs` 3 处调用同步；顶部管线说明改为「… → IBL / HDRI / 反射探针环境光 → 大气雾 → …」。
+- `cargo test -p editor-app -p editor-core -p ui-kit --offline`：editor-app **186 passed / 0 failed / 1 ignored**、editor-core **47 passed**、ui-kit **3 passed**；`cargo check -p editor-app --tests --offline` 0 warning。版本 `0.88.0`（顶栏 `00.088.0`）。
+- 新增单测 `s91_probe_captures_scene_environment_and_changes_ibl_shading`（真实 crystal_slice：未 sync 开探针回退原着色；sync 后状态以「已捕获 64×32」开头、`probe_map` 64×32 且上 / 下半球采样不同；开探针改写 >2000 像素；同输入二次 sync 复用缓存；`probe_x = 6000` 重捕获且画面变化；关闭探针后缓存清空、画面与关探针逐字节相同）；`s83_render_settings_presets_and_sanitize` 补 4 字段进键 / NaN 默认 / 越界 / 默认位置 / 预设关；`persist` roundtrip 补 4 字段落盘与旧档默认。
+- 实拍：`shots/s91-01-probe-on.png`（探针开 (0,1600,0)，状态「已捕获 64×32 · 6 面 48² · 7.4 ms」，「反射探针」卡完整可见，HUD 48.6 ms；地面亮冷灰蓝、石塔灰紫）、`shots/s91-02-probe-off.png`（探针关，HUD 48.1 ms，地面回深蓝）；3D 区域 798×535 约 **14.3%** 像素差异 >12（61,183 像素，mean 5.9 / max 116）。
+- 边界：单探针全局替换着色环境（无距离权重 / 多探针）；48² 六面 LDR 捕获（×2.5 近似 HDR，清晰度有限）；捕获时关阴影 / SSAO / SSR / 雾 / 泛光 / 色调映射；天空与雾色不变；无 gizmo / 自动跟随；每次重捕获约 7 ms。
+

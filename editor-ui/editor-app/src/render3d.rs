@@ -640,6 +640,15 @@ pub struct RenderSettings {
     pub fog_falloff: f32,
     /// 太阳前向散射强度（0..=1.0，默认 0.55；沿视线靠近主光方向的地平线亮雾）。
     pub fog_sun: f32,
+    /// 反射探针（v0.88.0，默认关）：从探针位置捕获 6 面场景视图 → 64×32 等距柱状环境贴图，
+    /// 开启后物体的 IBL 漫反射 / 高光反射改用它（天空背景仍按 HDRI / 程序化背景）。
+    pub probe: bool,
+    /// 探针位置 X（mm，世界坐标，默认 0；夹 ±200000）。
+    pub probe_x: f32,
+    /// 探针位置 Y（mm，默认 1600 ≈ 水晶簇中心高度；夹 ±200000）。
+    pub probe_y: f32,
+    /// 探针位置 Z（mm，默认 0；夹 ±200000）。
+    pub probe_z: f32,
 }
 
 impl Default for RenderSettings {
@@ -667,6 +676,10 @@ impl Default for RenderSettings {
             fog_density: 0.45,
             fog_falloff: 0.50,
             fog_sun: 0.55,
+            probe: false,
+            probe_x: 0.0,
+            probe_y: 1600.0,
+            probe_z: 0.0,
         }
     }
 }
@@ -704,12 +717,15 @@ impl RenderSettings {
         self.fog_density = f(self.fog_density, 0.0, 2.0, 0.45);
         self.fog_falloff = f(self.fog_falloff, 0.0, 1.0, 0.50);
         self.fog_sun = f(self.fog_sun, 0.0, 1.0, 0.55);
+        self.probe_x = f(self.probe_x, -200_000.0, 200_000.0, 0.0);
+        self.probe_y = f(self.probe_y, -200_000.0, 200_000.0, 1600.0);
+        self.probe_z = f(self.probe_z, -200_000.0, 200_000.0, 0.0);
         self.hdri = self.hdri.trim().chars().take(512).collect();
         self
     }
 
     /// 进缓存键用的整数指纹（f32 用位模式，+0.0 归一）。
-    pub fn key(&self) -> [u32; 22] {
+    pub fn key(&self) -> [u32; 26] {
         let s = self.clone().sanitized();
         let bits = |v: f32| if v == 0.0 { 0 } else { v.to_bits() };
         let hdri_key = if s.hdri.is_empty() {
@@ -742,6 +758,10 @@ impl RenderSettings {
             bits(s.fog_density),
             bits(s.fog_falloff),
             bits(s.fog_sun),
+            s.probe as u32,
+            bits(s.probe_x),
+            bits(s.probe_y),
+            bits(s.probe_z),
         ]
     }
 
@@ -773,6 +793,10 @@ impl RenderSettings {
                 fog_density: 0.55,
                 fog_falloff: 0.50,
                 fog_sun: 0.65,
+                probe: false,
+                probe_x: 0.0,
+                probe_y: 1600.0,
+                probe_z: 0.0,
             },
             2 => Self {
                 exposure: 1.45,
@@ -797,6 +821,10 @@ impl RenderSettings {
                 fog_density: 0.45,
                 fog_falloff: 0.50,
                 fog_sun: 0.55,
+                probe: false,
+                probe_x: 0.0,
+                probe_y: 1600.0,
+                probe_z: 0.0,
             },
             3 => Self {
                 exposure: 1.0,
@@ -821,6 +849,10 @@ impl RenderSettings {
                 fog_density: 0.45,
                 fog_falloff: 0.50,
                 fog_sun: 0.55,
+                probe: false,
+                probe_x: 0.0,
+                probe_y: 1600.0,
+                probe_z: 0.0,
             },
             _ => Self::default(),
         }
@@ -1916,8 +1948,8 @@ struct RenderKey {
     h: u32,
     cam: [u32; 6],
     sig: u64,
-    /// v0.80.0：渲染设置指纹（改曝光 / 泛光 / 背景 / 阴影 / SSAO / IBL / HDRI / SSR / 大气雾等要重渲）。
-    settings: [u32; 22],
+    /// v0.80.0：渲染设置指纹（改曝光 / 泛光 / 背景 / 阴影 / SSAO / IBL / HDRI / SSR / 大气雾 / 反射探针等要重渲）。
+    settings: [u32; 26],
 }
 
 #[derive(Clone)]
@@ -2350,6 +2382,12 @@ pub struct SceneRenderer {
     env_loaded_path: String,
     /// HDRI 加载状态（右栏「渲染」页显示）。
     pub hdri_status: String,
+    /// v0.88.0：反射探针捕获的 64×32 等距柱状环境（None = 未捕获 / 未启用）。
+    probe_map: Option<EnvMap>,
+    /// 捕获时的输入指纹（场景签名 + 探针位置 + HDRI 参数 + ibl / bg）；一致才复用。
+    probe_key: Option<[u32; 11]>,
+    /// 反射探针状态（右栏「渲染」页显示）。
+    pub probe_status: String,
 }
 
 impl SceneRenderer {
@@ -2370,6 +2408,9 @@ impl SceneRenderer {
             env_map: None,
             env_loaded_path: String::new(),
             hdri_status: "未加载 HDRI（程序化天空）".to_owned(),
+            probe_map: None,
+            probe_key: None,
+            probe_status: "未启用反射探针（用 HDRI / 程序化环境）".to_owned(),
         };
         me.load_assets();
         me
@@ -2465,6 +2506,159 @@ impl SceneRenderer {
         }
     }
 
+    /// v0.88.0：探针缓存键（场景签名 + 探针位置 + HDRI 路径 / 旋转 / 亮度 + IBL 开关与强度 + 背景）。
+    fn probe_key_of(scene: &Scene, rs: &RenderSettings) -> [u32; 11] {
+        let sig = scene_sig(scene);
+        let norm = |v: f32| if v == 0.0 { 0.0f32.to_bits() } else { v.to_bits() };
+        let mut h: u32 = 2166136261;
+        for b in rs.hdri.trim().as_bytes() {
+            h ^= *b as u32;
+            h = h.wrapping_mul(16777619);
+        }
+        [
+            sig as u32,
+            (sig >> 32) as u32,
+            norm(rs.probe_x),
+            norm(rs.probe_y),
+            norm(rs.probe_z),
+            h,
+            norm(rs.hdri_rot),
+            norm(rs.hdri_exposure),
+            rs.ibl as u32,
+            norm(rs.ibl_strength),
+            rs.bg as u32,
+        ]
+    }
+
+    /// v0.88.0：按需捕获反射探针（开启且输入指纹变化时重捕获）；关闭时清空缓存。
+    /// 画面每帧 `paint` 开头调用；测试 / 外部工具可直接调它后再 `render_pixels`。
+    pub fn sync_probe(&mut self, scene: &Scene) {
+        if !self.settings.probe {
+            self.probe_map = None;
+            self.probe_key = None;
+            self.probe_status = "未启用反射探针（用 HDRI / 程序化环境）".to_owned();
+            return;
+        }
+        let rs = self.settings.clone().sanitized();
+        let key = Self::probe_key_of(scene, &rs);
+        if self.probe_key == Some(key) && self.probe_map.is_some() {
+            return;
+        }
+        let t0 = Instant::now();
+        let pos = [rs.probe_x, rs.probe_y, rs.probe_z];
+        match self.capture_probe(scene, pos) {
+            Some(env) => {
+                let (pw, ph) = env.dims();
+                let ms = t0.elapsed().as_secs_f32() * 1000.0;
+                self.probe_status = format!("已捕获 {pw}×{ph} · 6 面 48² · {ms:.1} ms");
+                self.probe_map = Some(env);
+                self.probe_key = Some(key);
+            }
+            None => {
+                self.probe_map = None;
+                self.probe_key = None;
+                self.probe_status = "反射探针捕获失败".to_owned();
+            }
+        }
+    }
+
+    /// v0.88.0：从 `pos` 朝 ±X / ±Y / ±Z 六面各渲一张 48×48（半视场 tan = 1，即 90° 立方体面）简版视图
+    /// （关阴影 / SSAO / SSR / 雾 / 泛光 / 暗角 / 色调映射，背景用不透明暮色渐变），按世界方向重投影成
+    /// 64×32 等距柱状线性环境（sRGB → 线性 × 2.5），建预滤波 mip 链与辐照度图。
+    fn capture_probe(&self, scene: &Scene, pos: [f32; 3]) -> Option<EnvMap> {
+        const S: u32 = 48;
+        const PW: usize = 64;
+        const PH: usize = 32;
+        let mut prs = self.settings.clone().sanitized();
+        prs.probe = false;
+        prs.shadows = false;
+        prs.ssao = false;
+        prs.ssr = false;
+        prs.fog = false;
+        prs.bloom = 0.0;
+        prs.vignette = 0.0;
+        prs.tonemap = false;
+        prs.exposure = 1.0;
+        prs.bg = 1;
+        // 六面：(fwd, up)；right = up × fwd，up' = fwd × right（与主相机 right/up/fwd 同手性）。
+        let faces: [([f32; 3], [f32; 3]); 6] = [
+            ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            ([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            ([0.0, 1.0, 0.0], [0.0, 0.0, -1.0]),
+            ([0.0, -1.0, 0.0], [0.0, 0.0, 1.0]),
+            ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+            ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
+        ];
+        let cross = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let mut bases: Vec<([f32; 3], [f32; 3], [f32; 3])> = Vec::with_capacity(6);
+        let mut imgs: Vec<Vec<u8>> = Vec::with_capacity(6);
+        for (fwd, up0) in faces {
+            let right = cross(up0, fwd);
+            let up = cross(fwd, right);
+            let (rgba, _) =
+                self.render_pixels_view(scene, None, pos, right, up, fwd, 1.0, &prs, S, S);
+            bases.push((right, up, fwd));
+            imgs.push(rgba);
+        }
+        // sRGB8 → 线性 ×2.5 查表（LDR 捕获，给高光反射留余量）。
+        let mut lut = [0.0f32; 256];
+        for (i, v) in lut.iter_mut().enumerate() {
+            *v = ((i as f32) / 255.0).powf(2.2) * 2.5;
+        }
+        let sf = S as f32;
+        let su = S as usize;
+        let mut px = vec![[0.0f32; 3]; PW * PH];
+        for py in 0..PH {
+            let v = (py as f32 + 0.5) / PH as f32;
+            for x in 0..PW {
+                let u = (x as f32 + 0.5) / PW as f32;
+                let d = env_uv_to_dir(u, v);
+                // 取与方向点积最大的面（立方体主导轴），再反投影到该面像素并双线性取样。
+                let mut fi = 0usize;
+                let mut best = f32::NEG_INFINITY;
+                for (i, (_, _, f)) in bases.iter().enumerate() {
+                    let df = d[0] * f[0] + d[1] * f[1] + d[2] * f[2];
+                    if df > best {
+                        best = df;
+                        fi = i;
+                    }
+                }
+                let (r, uu, f) = bases[fi];
+                let df = (d[0] * f[0] + d[1] * f[1] + d[2] * f[2]).max(1e-6);
+                let dr = (d[0] * r[0] + d[1] * r[1] + d[2] * r[2]) / df;
+                let du = (d[0] * uu[0] + d[1] * uu[1] + d[2] * uu[2]) / df;
+                let fx = ((dr * 0.5 + 0.5) * sf - 0.5).clamp(0.0, sf - 1.0);
+                let fy = ((0.5 - du * 0.5) * sf - 0.5).clamp(0.0, sf - 1.0);
+                let x0 = fx.floor() as usize;
+                let y0 = fy.floor() as usize;
+                let x1 = (x0 + 1).min(su - 1);
+                let y1 = (y0 + 1).min(su - 1);
+                let tx = fx - x0 as f32;
+                let ty = fy - y0 as f32;
+                let img = &imgs[fi];
+                let mut c = [0.0f32; 3];
+                for ch in 0..3 {
+                    let p00 = img[(y0 * su + x0) * 4 + ch];
+                    let p10 = img[(y0 * su + x1) * 4 + ch];
+                    let p01 = img[(y1 * su + x0) * 4 + ch];
+                    let p11 = img[(y1 * su + x1) * 4 + ch];
+                    let top = p00 as f32 + (p10 as f32 - p00 as f32) * tx;
+                    let bot = p01 as f32 + (p11 as f32 - p01 as f32) * tx;
+                    let b = (top + (bot - top) * ty).clamp(0.0, 255.0).round() as usize;
+                    c[ch] = lut[b].clamp(0.0, 16.0);
+                }
+                px[py * PW + x] = c;
+            }
+        }
+        Some(EnvMap::from_rgb(PW, PH, px))
+    }
+
     /// 画到 `rect`：相机/场景/尺寸没变就复用上次的纹理，变了才重渲上传。
     pub fn paint(
         &mut self,
@@ -2477,6 +2671,7 @@ impl SceneRenderer {
             return None;
         }
         self.sync_env();
+        self.sync_probe(scene);
         let ppp = ctx.pixels_per_point().max(0.5);
         let want_w = (rect.width() * ppp).round().clamp(200.0, 1120.0) as u32;
         let scale = want_w as f32 / (rect.width() * ppp).max(1.0);
@@ -2539,6 +2734,37 @@ impl SceneRenderer {
         scene: &Scene,
         subset: Option<&BTreeSet<EntityId>>,
         cam: &OrbitCam,
+        w: u32,
+        h: u32,
+    ) -> (Vec<u8>, u32) {
+        let (sy, cy) = cam.yaw.to_radians().sin_cos();
+        let (sp, cp) = cam.pitch.to_radians().sin_cos();
+        let right = [cy, 0.0, -sy];
+        let up = [-sp * sy, cp, -sp * cy];
+        let fwd = [cp * sy, sp, cp * cy];
+        let eye = [
+            cam.target[0] - fwd[0] * cam.dist,
+            cam.target[1] - fwd[1] * cam.dist,
+            cam.target[2] - fwd[2] * cam.dist,
+        ];
+        self.render_pixels_view(
+            scene, subset, eye, right, up, fwd, TAN_HALF_FOV, &self.settings, w, h,
+        )
+    }
+
+    /// v0.88.0：任意相机基 + 半视场角正切（探针 6 面捕捉用 `tan_half = 1.0`，即 90° 立方体面）/
+    /// 显式渲染设置（探针捕捉传简化设置，不污染主设置）；`render_pixels_subset` 是它的 OrbitCam 包装。
+    #[allow(clippy::too_many_arguments)]
+    fn render_pixels_view(
+        &self,
+        scene: &Scene,
+        subset: Option<&BTreeSet<EntityId>>,
+        eye: [f32; 3],
+        right: [f32; 3],
+        up: [f32; 3],
+        fwd: [f32; 3],
+        tan_half: f32,
+        rs_in: &RenderSettings,
         w: u32,
         h: u32,
     ) -> (Vec<u8>, u32) {
@@ -2730,17 +2956,7 @@ impl SceneRenderer {
             }
         }
 
-        // 2) 相机与投影（和 OrbitCam 同一套基与 fov）；做近平面裁剪，贴脸看大三角形也不会整块消失。
-        let (sy, cy) = cam.yaw.to_radians().sin_cos();
-        let (sp, cp) = cam.pitch.to_radians().sin_cos();
-        let right = [cy, 0.0, -sy];
-        let up = [-sp * sy, cp, -sp * cy];
-        let fwd = [cp * sy, sp, cp * cy];
-        let eye = [
-            cam.target[0] - fwd[0] * cam.dist,
-            cam.target[1] - fwd[1] * cam.dist,
-            cam.target[2] - fwd[2] * cam.dist,
-        ];
+        // 2) 投影（相机基与半视场角由调用方给出）；做近平面裁剪，贴脸看大三角形也不会整块消失。
         let wf = w as f32;
         let hf = h as f32;
         let aspect = (wf / hf).max(0.05);
@@ -2757,8 +2973,8 @@ impl SceneRenderer {
         };
         let project = |v: &CVert| -> SVert {
             let invz = 1.0 / v.cz;
-            let ndcx = v.cx / (v.cz * TAN_HALF_FOV * aspect);
-            let ndcy = v.cy / (v.cz * TAN_HALF_FOV);
+            let ndcx = v.cx / (v.cz * tan_half * aspect);
+            let ndcy = v.cy / (v.cz * tan_half);
             SVert {
                 sx: (ndcx * 0.5 + 0.5) * wf,
                 sy: (0.5 - ndcy * 0.5) * hf,
@@ -2887,7 +3103,7 @@ impl SceneRenderer {
             .clamp(1, 8);
         let bands = n_threads.min(h as usize).max(1);
         let band_rows = (h as usize + bands - 1) / bands;
-        let rs = self.settings.clone().sanitized();
+        let rs = rs_in.clone().sanitized();
         // v0.85.0：HDRI 环境（IBL 开、强度 > 0、路径与已加载一致才启用）。
         let env_active = if rs.ibl
             && rs.ibl_strength > 0.001
@@ -2897,6 +3113,16 @@ impl SceneRenderer {
             self.env_map.as_ref()
         } else {
             None
+        };
+        // v0.88.0：反射探针（开启且探针环境与当前场景 / 位置 / HDRI 参数一致）驱动着色用环境；
+        // 天空背景、雾色仍走上面的 `env_active`（HDRI / 程序化背景）。
+        let probe_active = rs.probe
+            && self.probe_map.is_some()
+            && self.probe_key == Some(Self::probe_key_of(scene, &rs));
+        let shade_env = if probe_active {
+            self.probe_map.as_ref()
+        } else {
+            env_active
         };
         // 先把 HDRI 天空按相机射线预填进 HDR 背景（被几何覆盖的像素后面会被光栅化覆盖）。
         // 天空是低频渐变，按半分辨率取样再双线性放大，省 3/4 的射线三角运算。
@@ -2909,10 +3135,10 @@ impl SceneRenderer {
             let mut sky = vec![[0.0f32; 3]; hw * hh];
             for hy in 0..hh {
                 let sy = (hy as f32 + 0.5) * (h as f32 / hh as f32);
-                let ndcy = (1.0 - 2.0 * sy / hf) * TAN_HALF_FOV;
+                let ndcy = (1.0 - 2.0 * sy / hf) * tan_half;
                 for hx in 0..hw {
                     let sx = (hx as f32 + 0.5) * (w as f32 / hw as f32);
-                    let ndcx = (2.0 * sx / wf - 1.0) * TAN_HALF_FOV * aspect;
+                    let ndcx = (2.0 * sx / wf - 1.0) * tan_half * aspect;
                     let mut d = [
                         fwd[0] + right[0] * ndcx + up[0] * ndcy,
                         fwd[1] + right[1] * ndcx + up[1] * ndcy,
@@ -2974,8 +3200,14 @@ impl SceneRenderer {
             shadow: shadow.as_ref(),
             shadow_strength: rs.shadow_strength,
             shadow_softness: rs.shadow_softness,
-            env: env_active,
-            ibl_strength: if rs.ibl { rs.ibl_strength } else { 0.0 },
+            env: shade_env,
+            ibl_strength: if rs.ibl {
+                rs.ibl_strength
+            } else if probe_active {
+                1.0
+            } else {
+                0.0
+            },
             env_rot: rs.hdri_rot,
             env_exp: rs.hdri_exposure,
         };
@@ -4347,5 +4579,70 @@ mod tests {
             geo_changed > 3000,
             "真实场景几何应被大气雾大范围改写（changed={geo_changed}, diff={sum_diff}）"
         );
+    }
+
+    #[test]
+    fn s91_probe_captures_scene_environment_and_changes_ibl_shading() {
+        let src = assets_dir().join("scenes/crystal_slice.scene");
+        let k = crate::kernel_scene::open_for_test(&src).expect("打开真实场景");
+        let mut r = SceneRenderer::new(Some(&assets_dir()));
+        let cam = k.cam;
+        // 干净预设 + 关 IBL / 阴影 / SSAO / SSR / 雾：着色只有三光源 → 开探针后 IBL 来自场景捕获
+        r.settings = RenderSettings::preset(3);
+        r.settings.shadows = false;
+        r.settings.ssao = false;
+        r.settings.ibl = false;
+        r.settings.ssr = false;
+        r.settings.fog = false;
+        r.settings.probe = false;
+        let (off, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        // 开探针但还没 sync：不崩、画面与关探针一致（回退到原环境）
+        r.settings.probe = true;
+        let (stale, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        assert_eq!(off, stale, "未捕获时开探针应回退原着色");
+        r.sync_probe(k.doc.scene());
+        assert!(r.probe_status.starts_with("已捕获 64×32"), "{}", r.probe_status);
+        {
+            let env = r.probe_map.as_ref().expect("探针环境已建");
+            assert_eq!(env.dims(), (64, 32));
+            let up: f32 = env.sample_dir([0.0, 1.0, 0.0]).iter().sum();
+            let down: f32 = env.sample_dir([0.0, -1.0, 0.0]).iter().sum();
+            assert!((up - down).abs() > 0.01, "探针上下半球应来自场景（up={up}, down={down}）");
+        }
+        let (on, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        let mut changed = 0usize;
+        let mut sum_diff = 0i64;
+        for (a, b) in off.chunks_exact(4).zip(on.chunks_exact(4)) {
+            if a[3] != 255 {
+                continue;
+            }
+            let d = (a[0] as i32 - b[0] as i32).abs()
+                + (a[1] as i32 - b[1] as i32).abs()
+                + (a[2] as i32 - b[2] as i32).abs();
+            if d > 4 {
+                changed += 1;
+                sum_diff += d as i64;
+            }
+        }
+        assert!(
+            changed > 2000,
+            "探针环境驱动 IBL 应明显改写真实场景着色（changed={changed}, diff={sum_diff}）"
+        );
+        // 缓存：相同输入再次 sync 不重捕获（状态文案不变）
+        let st1 = r.probe_status.clone();
+        r.sync_probe(k.doc.scene());
+        assert_eq!(r.probe_status, st1, "相同输入应复用探针缓存");
+        // 移动探针位置 → 重新捕获，着色随之变化
+        r.settings.probe_x = 6000.0;
+        r.sync_probe(k.doc.scene());
+        assert!(r.probe_status.starts_with("已捕获 64×32"));
+        let (moved, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        assert_ne!(on, moved, "探针位置变化应改变捕获环境与着色");
+        // 关闭探针 → 缓存清空，画面完全回到无探针
+        r.settings.probe = false;
+        r.sync_probe(k.doc.scene());
+        assert!(r.probe_status.contains("未启用"));
+        let (off2, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        assert_eq!(off, off2, "关闭探针后应完全回到无探针画面");
     }
 }

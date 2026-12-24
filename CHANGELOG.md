@@ -1,6 +1,20 @@
 # 更新日志
 # 更新日志
 
+## v0.88.0 — 2026-12-24
+
+### 第 91 轮：反射探针（6 面场景捕获 → 64×32 环境贴图驱动 IBL 漫反射 / 高光反射）
+- **探针捕获**（`editor-app/src/render3d.rs`）：
+  - `render_pixels_subset` 的相机 / 投影 / HDRI 天空预填抽出为 `render_pixels_view(scene, subset, eye, right, up, fwd, tan_half, rs, w, h)`（`render_pixels_subset` 是 OrbitCam + `TAN_HALF_FOV` 的薄包装；探针捕捉传 `tan_half = 1.0`，即 90° 立方体面 + 简化 `RenderSettings`）。
+  - `capture_probe(scene, pos)`：从探针位置朝 ±X / ±Y / ±Z 六面各渲一张 **48×48** 简版视图（关阴影 / SSAO / SSR / 雾 / 泛光 / 暗角 / 色调映射，曝光 1.0，背景不透明暮色渐变；HDRI 开启时天空与光照照常进捕获）；每面按 `(right = up × fwd, up' = fwd × right)` 手性建基；把 6 面按世界方向（`env_uv_to_dir` 64×32 等距柱状方向 → 取与方向点积最大的面 → `dr = d·right / d·fwd`、`du = d·up / d·fwd` 反投影）双线性重采样成 **64×32** 线性环境（sRGB8 → 线性 ×2.5 查表，夹 0..16），再 `EnvMap::from_rgb` 建预滤波 mip 链与 32×16 辐照度图。
+  - `SceneRenderer` 新增 `probe_map: Option<EnvMap>`、`probe_key: Option<[u32; 11]>`、`pub probe_status: String`；`sync_probe(scene)` 在 `paint` 开头（`sync_env` 之后）按需捕获：关闭时清缓存并显示「未启用反射探针（用 HDRI / 程序化环境）」；指纹（`probe_key_of` = 场景签名 + 探针位置 X/Y/Z + HDRI 路径哈希 + 旋转 + 亮度 + IBL 开关 / 强度 + 背景）变化才重捕获，成功显示「已捕获 64×32 · 6 面 48² · N ms」。
+  - 着色：`probe_active = rs.probe && probe_map 存在 && probe_key == 当前指纹`；`shade_env` 在探针激活时用 `probe_map`，否则用 HDRI / 程序化环境；**天空背景预填、雾色、`post_process` 的 env_bg 仍用原 `env_active`**（HDRI / 程序化背景不变）。IBL 关但探针开时 `ibl_strength` 记 1.0 让探针独立生效（IBL 开则沿用 `ibl_strength`）。全分辨率渲染仍只跑一次，探针捕获只在指纹变化时发生（实拍 7.4 ms）。
+- **设置**（`RenderSettings`）：新增 `probe: bool`（默认关）、`probe_x / probe_y / probe_z: f32`（mm，默认 0 / 1600 / 0 ≈ 水晶簇中心；`sanitized` 夹 ±200000，非有限回默认）；均进 `key()` 与 `ui.toml` `[render]`；`RenderKey.settings` 扩为 `[u32; 26]`；预设全部默认关（保留 HDRI / 程序化环境）。
+- **右栏「反射探针」卡**（`insp_pages.rs`，IBL 卡与大气雾卡之间）：探针 开 / 关 chips、位置 X / Y / Z（步进 50 mm，单位 mm）、捕获状态文案（细体着色：已捕获 accent / 失败 err）+ 说明；`draw_render_page` 新增 `probe_status: &str` 参数（`kernel_scene.rs` 3 处调用点同步传 `&renderer.probe_status`）；顶部管线说明更新为「… → IBL / HDRI / 反射探针环境光 → 大气雾 → …」。
+- **验收**：`cargo test -p editor-app --offline` **186 passed / 0 failed / 1 ignored**、editor-core **47 passed**、ui-kit **3 passed**；`cargo check -p editor-app --tests --offline` 0 warning。新增单测 `s91_probe_captures_scene_environment_and_changes_ibl_shading`（真实 crystal_slice：未 sync 开探针不崩且等于关探针画面；sync 后 `probe_status` 以「已捕获 64×32」开头、`probe_map` 尺寸 64×32 且上下半球采样不同；开探针 >2000 像素被改写；相同输入二次 sync 不重捕获（状态文案不变）；`probe_x = 6000` 重捕获且画面变化；关闭探针后缓存清空、画面完全回到关探针）；`insp_pages` 测试补 4 字段进键 / NaN 默认 0 / 越界夹紧 ±200000 / 默认位置 (0,1600,0) / 电影预设不开探针；`persist` 测试补 4 字段落盘与旧档默认。
+- **实拍**（电影预设 + PCSS + SSAO + SSR 0.85 + IBL 0.85 + `hdri/golden_hour.hdr` 旋转 0°，雾关）：`shots/s91-01-probe-on.png`（探针开 位置 (0,1600,0)，右栏「反射探针」卡完整可见：开高亮、X 0.00 / Y 1600.00 / Z 0.00、状态「已捕获 64×32 · 6 面 48² · 7.4 ms」；HUD 48.6 ms；地面由深蓝转亮冷灰蓝、石塔转灰紫）、`shots/s91-02-probe-off.png`（同视角探针关：关高亮 +「未启用反射探针（用 HDRI / 程序化环境）」，HUD 48.1 ms）；3D 区域 798×535 约 **14.3%** 像素差异 >12（61,183 像素），mean 5.9 / max 116。
+- **边界**：单探针、全局替换着色用环境（无距离权重 / 多探针混合）；**48² × 6 面 LDR 捕获**（高光裁到 1.0，sRGB ×2.5 近似 HDR，反射清晰度受限）；捕获时关阴影 / SSAO / SSR / 雾 / 泛光 / 色调映射（简版光照）；探针不改变天空背景与雾色；无探针可见性 gizmo，无自动跟随相机 / 实体；每次捕获 6 次小视图渲染（约 7 ms，仅指纹变化时）。
+
 ## v0.87.0 — 2026-12-24
 
 ### 第 90 轮：大气雾（距离雾 + 指数高度衰减 + 太阳前向散射 + HDRI 地平线雾色）

@@ -1167,13 +1167,17 @@ mod tests {
         st.render.fog_density = 0.85;
         st.render.fog_falloff = 0.35;
         st.render.fog_sun = 0.7; // v0.87.0：大气雾四字段随 ui.toml 落盘
+        st.render.probe = true;
+        st.render.probe_x = 1200.0;
+        st.render.probe_y = 1700.0;
+        st.render.probe_z = -800.0; // v0.88.0：反射探针开关与位置随 ui.toml 落盘
         let text = toml::to_string(&st).unwrap();
         let back: UiSettings = toml::from_str(&text).unwrap();
         assert_eq!(back.render, st.render);
         // 旧版 ui.toml 没有 [render]：缺字段回默认（色调映射开、透明背景、无 HDRI）
         let old = text
             .lines()
-            .filter(|l| !l.starts_with("exposure") && !l.starts_with("tonemap") && !l.starts_with("bloom") && !l.starts_with("vignette") && !l.starts_with("bg") && !l.starts_with("shadow") && !l.starts_with("ssao") && !l.starts_with("ibl") && !l.starts_with("hdri") && !l.starts_with("ssr") && !l.starts_with("fog"))
+            .filter(|l| !l.starts_with("exposure") && !l.starts_with("tonemap") && !l.starts_with("bloom") && !l.starts_with("vignette") && !l.starts_with("bg") && !l.starts_with("shadow") && !l.starts_with("ssao") && !l.starts_with("ibl") && !l.starts_with("hdri") && !l.starts_with("ssr") && !l.starts_with("fog") && !l.starts_with("probe"))
             .collect::<Vec<_>>()
             .join("\n");
         let parsed: UiSettings = toml::from_str(&old).unwrap();
@@ -1187,6 +1191,11 @@ mod tests {
         assert_eq!(parsed.render.fog_density, 0.45);
         assert_eq!(parsed.render.fog_falloff, 0.50);
         assert_eq!(parsed.render.fog_sun, 0.55);
+        assert!(!parsed.render.probe, "旧档缺 probe 应回默认关");
+        assert_eq!(
+            (parsed.render.probe_x, parsed.render.probe_y, parsed.render.probe_z),
+            (0.0, 1600.0, 0.0)
+        );
     }
 
 }

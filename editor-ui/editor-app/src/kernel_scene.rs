@@ -4164,6 +4164,7 @@ impl KernelScene {
                                 theme,
                                 &mut self.renderer.settings,
                                 &self.renderer.hdri_status,
+                                &self.renderer.probe_status,
                             );
                         }
                         ui_kit::inspector::Page::Builtin(_) => {
@@ -4924,6 +4925,7 @@ ui.horizontal(|ui| {
                                 theme,
                                 &mut k.renderer.settings,
                                 &k.renderer.hdri_status,
+                                &k.renderer.probe_status,
                             );
                         }
                         ui_kit::inspector::Page::Builtin(_) => {
@@ -5083,6 +5085,7 @@ ui.horizontal(|ui| {
                                 theme,
                                 &mut k.renderer.settings,
                                 &k.renderer.hdri_status,
+                                &k.renderer.probe_status,
                             );
                         }
                         ui_kit::inspector::Page::Builtin(_) => {
