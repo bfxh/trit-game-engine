@@ -658,6 +658,11 @@ pub struct RenderSettings {
     pub godrays: bool,
     /// 体积光强度（0..=1.0，默认 0.55）。
     pub godray_strength: f32,
+    /// 光线追踪反射（v0.93.0，默认关）：CPU BVH 对金属 / 光滑像素发 1 次反射光线，命中点按同一套
+    /// 主光阴影 + 材质 + IBL 着色混入；开启时替代屏幕空间 SSR，未命中保留环境反射。
+    pub raytrace: bool,
+    /// 光追反射强度（0..=1.0，默认 0.85）。
+    pub rt_strength: f32,
 }
 
 impl Default for RenderSettings {
@@ -692,6 +697,8 @@ impl Default for RenderSettings {
             render_scale: 1.0,
             godrays: false,
             godray_strength: 0.55,
+            raytrace: false,
+            rt_strength: 0.85,
         }
     }
 }
@@ -734,12 +741,13 @@ impl RenderSettings {
         self.probe_z = f(self.probe_z, -200_000.0, 200_000.0, 0.0);
         self.render_scale = f(self.render_scale, 0.5, 1.0, 1.0);
         self.godray_strength = f(self.godray_strength, 0.0, 1.0, 0.55);
+        self.rt_strength = f(self.rt_strength, 0.0, 1.0, 0.85);
         self.hdri = self.hdri.trim().chars().take(512).collect();
         self
     }
 
     /// 进缓存键用的整数指纹（f32 用位模式，+0.0 归一）。
-    pub fn key(&self) -> [u32; 29] {
+    pub fn key(&self) -> [u32; 31] {
         let s = self.clone().sanitized();
         let bits = |v: f32| if v == 0.0 { 0 } else { v.to_bits() };
         let hdri_key = if s.hdri.is_empty() {
@@ -779,6 +787,8 @@ impl RenderSettings {
             bits(s.render_scale),
             s.godrays as u32,
             bits(s.godray_strength),
+            s.raytrace as u32,
+            bits(s.rt_strength),
         ]
     }
 
@@ -817,6 +827,8 @@ impl RenderSettings {
                 render_scale: 1.0,
                 godrays: true,
                 godray_strength: 0.55,
+                raytrace: true,
+                rt_strength: 0.85,
             },
             2 => Self {
                 exposure: 1.45,
@@ -848,6 +860,8 @@ impl RenderSettings {
                 render_scale: 1.0,
                 godrays: false,
                 godray_strength: 0.45,
+                raytrace: false,
+                rt_strength: 0.75,
             },
             3 => Self {
                 exposure: 1.0,
@@ -879,6 +893,8 @@ impl RenderSettings {
                 render_scale: 1.0,
                 godrays: false,
                 godray_strength: 0.55,
+                raytrace: false,
+                rt_strength: 0.85,
             },
             _ => Self::default(),
         }
@@ -2030,6 +2046,397 @@ fn apply_ssr(
     }
 }
 
+// ─────────────────────────── CPU 光线追踪（v0.93.0） ───────────────────────────
+
+/// BVH 节点：`count > 0` 为叶子（指向 `tris[start..start+count]`），否则是内部节点（`left` / `right`）。
+#[derive(Clone, Copy)]
+struct BvhNode {
+    min: [f32; 3],
+    max: [f32; 3],
+    left: u32,
+    right: u32,
+    start: u32,
+    count: u32,
+}
+
+#[derive(Clone, Copy)]
+struct RtHit {
+    t: f32,
+    tri: u32,
+    u: f32,
+    v: f32,
+}
+
+/// 世界三角形 BVH（中位数划分，叶子 ≤ 4 三角形），供 CPU 光追反射使用。
+struct RtBvh {
+    nodes: Vec<BvhNode>,
+    tris: Vec<RTri>,
+}
+
+impl RtBvh {
+    fn build(tris: &[RTri]) -> Option<Self> {
+        if tris.is_empty() {
+            return None;
+        }
+        let mut order: Vec<RTri> = tris.to_vec();
+        let mut nodes: Vec<BvhNode> = Vec::with_capacity(order.len() * 2 + 1);
+        fn bounds(tris: &[RTri]) -> ([f32; 3], [f32; 3]) {
+            let mut mn = [f32::INFINITY; 3];
+            let mut mx = [f32::NEG_INFINITY; 3];
+            for t in tris {
+                for p in t.p {
+                    for k in 0..3 {
+                        mn[k] = mn[k].min(p[k]);
+                        mx[k] = mx[k].max(p[k]);
+                    }
+                }
+            }
+            (
+                [mn[0] - 0.5, mn[1] - 0.5, mn[2] - 0.5],
+                [mx[0] + 0.5, mx[1] + 0.5, mx[2] + 0.5],
+            )
+        }
+        fn build_node(tris: &mut [RTri], nodes: &mut Vec<BvhNode>, start: usize, end: usize) -> u32 {
+            let (mn, mx) = bounds(&tris[start..end]);
+            let idx = nodes.len() as u32;
+            let count = end - start;
+            nodes.push(BvhNode {
+                min: mn,
+                max: mx,
+                left: 0,
+                right: 0,
+                start: start as u32,
+                count: count as u32,
+            });
+            if count <= 4 {
+                return idx;
+            }
+            let mut axis = 0usize;
+            let mut ext = -1.0f32;
+            for k in 0..3 {
+                let e = mx[k] - mn[k];
+                if e > ext {
+                    ext = e;
+                    axis = k;
+                }
+            }
+            let mid = start + count / 2;
+            tris[start..end].sort_by(|a, b| {
+                let ca = a.p[0][axis] + a.p[1][axis] + a.p[2][axis];
+                let cb = b.p[0][axis] + b.p[1][axis] + b.p[2][axis];
+                ca.total_cmp(&cb)
+            });
+            let left = build_node(tris, nodes, start, mid);
+            let right = build_node(tris, nodes, mid, end);
+            let n = &mut nodes[idx as usize];
+            n.left = left;
+            n.right = right;
+            n.count = 0;
+            idx
+        }
+        let n = order.len();
+        build_node(&mut order, &mut nodes, 0, n);
+        Some(Self {
+            nodes,
+            tris: order,
+        })
+    }
+
+    /// 最近命中：`tmin` 到 `tmax` 之间，Möller–Trumbore 三角形求交 + 显式栈 BVH 遍历。
+    fn intersect(&self, o: [f32; 3], d: [f32; 3], tmin: f32, tmax: f32) -> Option<RtHit> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let inv = [
+            if d[0].abs() > 1e-9 { 1.0 / d[0] } else { 1e30 },
+            if d[1].abs() > 1e-9 { 1.0 / d[1] } else { 1e30 },
+            if d[2].abs() > 1e-9 { 1.0 / d[2] } else { 1e30 },
+        ];
+        let mut best_t = tmax;
+        let mut hit: Option<RtHit> = None;
+        let mut stack = [0u32; 64];
+        let mut sp = 0usize;
+        stack[sp] = 0;
+        sp += 1;
+        while sp > 0 {
+            sp -= 1;
+            let node = &self.nodes[stack[sp] as usize];
+            let mut t0 = tmin;
+            let mut t1 = best_t;
+            let mut inside = true;
+            for k in 0..3 {
+                let a = (node.min[k] - o[k]) * inv[k];
+                let b = (node.max[k] - o[k]) * inv[k];
+                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                if lo > t0 {
+                    t0 = lo;
+                }
+                if hi < t1 {
+                    t1 = hi;
+                }
+                if t0 > t1 {
+                    inside = false;
+                    break;
+                }
+            }
+            if !inside {
+                continue;
+            }
+            if node.count > 0 {
+                let start = node.start as usize;
+                let end = start + node.count as usize;
+                for i in start..end {
+                    let tri = &self.tris[i];
+                    let a = tri.p[0];
+                    let b = tri.p[1];
+                    let c = tri.p[2];
+                    let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                    let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                    let pvec = [
+                        d[1] * e2[2] - d[2] * e2[1],
+                        d[2] * e2[0] - d[0] * e2[2],
+                        d[0] * e2[1] - d[1] * e2[0],
+                    ];
+                    let det = e1[0] * pvec[0] + e1[1] * pvec[1] + e1[2] * pvec[2];
+                    if det.abs() < 1e-9 {
+                        continue;
+                    }
+                    let inv_det = 1.0 / det;
+                    let tv = [o[0] - a[0], o[1] - a[1], o[2] - a[2]];
+                    let u = (tv[0] * pvec[0] + tv[1] * pvec[1] + tv[2] * pvec[2]) * inv_det;
+                    if u < 0.0 || u > 1.0 {
+                        continue;
+                    }
+                    let qvec = [
+                        tv[1] * e1[2] - tv[2] * e1[1],
+                        tv[2] * e1[0] - tv[0] * e1[2],
+                        tv[0] * e1[1] - tv[1] * e1[0],
+                    ];
+                    let v = (d[0] * qvec[0] + d[1] * qvec[1] + d[2] * qvec[2]) * inv_det;
+                    if v < 0.0 || u + v > 1.0 {
+                        continue;
+                    }
+                    let t = (e2[0] * qvec[0] + e2[1] * qvec[1] + e2[2] * qvec[2]) * inv_det;
+                    if t > tmin && t < best_t {
+                        best_t = t;
+                        hit = Some(RtHit {
+                            t,
+                            tri: i as u32,
+                            u,
+                            v,
+                        });
+                    }
+                }
+            } else if sp + 2 <= stack.len() {
+                stack[sp] = node.left;
+                stack[sp + 1] = node.right;
+                sp += 2;
+            }
+        }
+        hit
+    }
+}
+
+/// v0.93.0：光追反射——从光栅可见表面沿世界反射向量向 BVH 发 1 次光线（每像素最多 1 条），
+/// 命中点用同一套主光阴影 + 材质贴图 + IBL 着色，按 Fresnel × (1−粗糙度)² 混入原像素
+/// （`hdr = hdr·(1−w) + 命中色·w`）；未命中保留 IBL 环境反射。粗糙度 > 0.8 不参与（与 SSR 一致），
+/// 按行带多线程；纯屏幕空间无关的真实场景求交（能反射屏幕外物体）。
+#[allow(clippy::too_many_arguments)]
+fn apply_raytrace(
+    hdr: &mut [f32],
+    depth: &[f32],
+    normals: &[f32],
+    gloss: &[f32],
+    w: u32,
+    h: u32,
+    strength: f32,
+    eye: [f32; 3],
+    right: [f32; 3],
+    up: [f32; 3],
+    fwd: [f32; 3],
+    bvh: &RtBvh,
+    mats: &[MatLite],
+    texs: &[&TexImage],
+    shadow: Option<&ShadowMap>,
+    shadow_strength: f32,
+    shadow_softness: f32,
+    env: Option<&EnvMap>,
+    ibl_strength: f32,
+    env_rot: f32,
+    env_exp: f32,
+) {
+    let w = w as usize;
+    let h = h as usize;
+    let n = w * h;
+    if n == 0
+        || w < 3
+        || h < 3
+        || hdr.len() < n * 3
+        || depth.len() < n
+        || normals.len() < n * 3
+        || gloss.len() < n * 2
+        || bvh.nodes.is_empty()
+    {
+        return;
+    }
+    let s_rt = strength.clamp(0.0, 1.0);
+    if s_rt <= 0.001 {
+        return;
+    }
+    let wf = w as f32;
+    let hf = h as f32;
+    let aspect = (wf / hf).max(0.05);
+    let tan = TAN_HALF_FOV;
+    // 每像素 4 通道：rgb = 命中色 × 权重，a = 权重（0 = 未命中 / 跳过）。
+    let mut refl = vec![[0.0f32; 4]; n];
+    let n_threads = std::thread::available_parallelism()
+        .map(|v| v.get())
+        .unwrap_or(4)
+        .clamp(1, 8);
+    let bands = n_threads.min(h).max(1);
+    let band_rows = (h + bands - 1) / bands;
+    {
+        let depth_in: &[f32] = depth;
+        let normals_in: &[f32] = normals;
+        let gloss_in: &[f32] = gloss;
+        std::thread::scope(|scope| {
+            for (bi, chunk) in refl.chunks_mut(band_rows * w).enumerate() {
+                let y0 = bi * band_rows;
+                let rows = chunk.len() / w;
+                scope.spawn(move || {
+                    for row in 0..rows {
+                        let y = y0 + row;
+                        let v = (y as f32 + 0.5) / hf;
+                        let ndcy = (1.0 - 2.0 * v) * tan;
+                        for x in 0..w {
+                            let i = y * w + x;
+                            let d = depth_in[i];
+                            if d <= 0.0 {
+                                continue;
+                            }
+                            let gi = i * 2;
+                            let ro = gloss_in[gi].clamp(0.0, 1.0);
+                            if ro > 0.8 {
+                                continue;
+                            }
+                            let mo = gloss_in[gi + 1].clamp(0.0, 1.0);
+                            let no = i * 3;
+                            let ns = [normals_in[no], normals_in[no + 1], normals_in[no + 2]];
+                            let nl = (ns[0] * ns[0] + ns[1] * ns[1] + ns[2] * ns[2]).sqrt();
+                            if !nl.is_finite() || nl < 0.5 {
+                                continue;
+                            }
+                            let nv = [ns[0] / nl, ns[1] / nl, ns[2] / nl];
+                            // 视空间法线 → 世界法线（与 raster_band 存的投影互逆）。
+                            let mut nw = [
+                                right[0] * nv[0] + up[0] * nv[1] + fwd[0] * nv[2],
+                                right[1] * nv[0] + up[1] * nv[1] + fwd[1] * nv[2],
+                                right[2] * nv[0] + up[2] * nv[1] + fwd[2] * nv[2],
+                            ];
+                            let z = 1.0 / d;
+                            let u = (x as f32 + 0.5) / wf;
+                            let ndcx = (u * 2.0 - 1.0) * tan * aspect;
+                            let pos = [
+                                eye[0] + right[0] * ndcx * z + up[0] * ndcy * z + fwd[0] * z,
+                                eye[1] + right[1] * ndcx * z + up[1] * ndcy * z + fwd[1] * z,
+                                eye[2] + right[2] * ndcx * z + up[2] * ndcy * z + fwd[2] * z,
+                            ];
+                            let vx = eye[0] - pos[0];
+                            let vy = eye[1] - pos[1];
+                            let vz = eye[2] - pos[2];
+                            let vl = (vx * vx + vy * vy + vz * vz).sqrt().max(1e-6);
+                            let vdir = [vx / vl, vy / vl, vz / vl];
+                            let mut ndv = nw[0] * vdir[0] + nw[1] * vdir[1] + nw[2] * vdir[2];
+                            if ndv < 0.0 {
+                                nw = [-nw[0], -nw[1], -nw[2]];
+                                ndv = -ndv;
+                            }
+                            ndv = ndv.clamp(0.0, 1.0);
+                            // 反射向量 R = 2(N·V)N − V。
+                            let r = [
+                                2.0 * ndv * nw[0] - vdir[0],
+                                2.0 * ndv * nw[1] - vdir[1],
+                                2.0 * ndv * nw[2] - vdir[2],
+                            ];
+                            let f0 = 0.04 * (1.0 - mo) + 0.45 * mo;
+                            let fres = f0 + (1.0 - f0) * (1.0 - ndv).powi(5);
+                            let wgt =
+                                s_rt * (1.0 - ro).powi(2) * (0.40 + 0.60 * (fres * 2.2).min(1.0));
+                            if wgt < 0.006 {
+                                continue;
+                            }
+                            let eps = (z * 0.002).max(0.5);
+                            let o = [
+                                pos[0] + nw[0] * eps,
+                                pos[1] + nw[1] * eps,
+                                pos[2] + nw[2] * eps,
+                            ];
+                            let Some(hit) = bvh.intersect(o, r, 0.01, 1.0e9) else {
+                                continue;
+                            };
+                            let tri = &bvh.tris[hit.tri as usize];
+                            let bu = hit.u;
+                            let bv = hit.v;
+                            let bw = 1.0 - bu - bv;
+                            let hp = [o[0] + r[0] * hit.t, o[1] + r[1] * hit.t, o[2] + r[2] * hit.t];
+                            let mut hn = [
+                                tri.n[0][0] * bw + tri.n[1][0] * bu + tri.n[2][0] * bv,
+                                tri.n[0][1] * bw + tri.n[1][1] * bu + tri.n[2][1] * bv,
+                                tri.n[0][2] * bw + tri.n[1][2] * bu + tri.n[2][2] * bv,
+                            ];
+                            let hl = (hn[0] * hn[0] + hn[1] * hn[1] + hn[2] * hn[2]).sqrt();
+                            if hl > 1e-6 {
+                                hn = [hn[0] / hl, hn[1] / hl, hn[2] / hl];
+                            } else {
+                                hn = [-r[0], -r[1], -r[2]];
+                            }
+                            if hn[0] * r[0] + hn[1] * r[1] + hn[2] * r[2] > 0.0 {
+                                hn = [-hn[0], -hn[1], -hn[2]];
+                            }
+                            let huv = [
+                                tri.uv[0][0] * bw + tri.uv[1][0] * bu + tri.uv[2][0] * bv,
+                                tri.uv[0][1] * bw + tri.uv[1][1] * bu + tri.uv[2][1] * bv,
+                            ];
+                            let Some(mat) = mats.get(tri.mat as usize) else {
+                                continue;
+                            };
+                            let tex = mat.tex.map(|i2| texs[i2]);
+                            let (col, _) = shade(
+                                mat,
+                                tex,
+                                huv,
+                                hn,
+                                hp,
+                                pos,
+                                shadow,
+                                shadow_strength,
+                                shadow_softness,
+                                env,
+                                ibl_strength,
+                                env_rot,
+                                env_exp,
+                            );
+                            let out = &mut chunk[row * w + x];
+                            for k in 0..3 {
+                                out[k] = col[k].clamp(0.0, 8.0) * wgt;
+                            }
+                            out[3] = wgt;
+                        }
+                    }
+                });
+            }
+        });
+    }
+    for (i, rr) in refl.iter().enumerate() {
+        let wgt = rr[3];
+        if wgt > 0.0 {
+            for k in 0..3 {
+                hdr[i * 3 + k] = hdr[i * 3 + k] * (1.0 - wgt) + rr[k];
+            }
+        }
+    }
+}
+
 /// v0.92.0：体积光 / 屏幕空间光轴（1/4 分辨率径向光束，纯函数只改 hdr）。
 /// 亮像素掩码 = max(hdr − 1.0, 0) 按 4×4 平均降采样到 1/4；取掩码的亮度加权中心作为光源屏幕位置
 /// （自动跟随 HDRI 太阳 / 强高光，不需要知道主光方向），每个低分辨率像素朝它走 24 步累加
@@ -2155,7 +2562,7 @@ struct RenderKey {
     cam: [u32; 6],
     sig: u64,
     /// v0.80.0：渲染设置指纹（改曝光 / 泛光 / 背景 / 阴影 / SSAO / IBL / HDRI / SSR / 大气雾 / 反射探针 / 渲染缩放等要重渲）。
-    settings: [u32; 29],
+    settings: [u32; 31],
 }
 
 #[derive(Clone)]
@@ -2616,9 +3023,11 @@ pub struct SceneRenderer {
     pub probe_status: String,
     /// v0.90.0：上次渲染各阶段耗时（ms）：[光栅, 阴影图, SSAO, SSR, 大气雾, 后处理]；
     /// `render_pixels_view` 拿的是 `&self`，所以用 `Cell` 写回；未启用 / 跳过的阶段记 0。
-    pub pass_ms: std::cell::Cell<[f32; 7]>,
+    pub pass_ms: std::cell::Cell<[f32; 8]>,
     /// v0.91.0：阴影图缓存（键 = 世界三角形顶点指纹；命中时阴影图阶段≈0 ms）。
     shadow_cache: std::cell::RefCell<Option<(u64, ShadowMap)>>,
+    /// v0.93.0：光追 BVH 缓存（同指纹键；关光追时清空）。
+    rt_cache: std::cell::RefCell<Option<(u64, RtBvh)>>,
 }
 
 impl SceneRenderer {
@@ -2642,8 +3051,9 @@ impl SceneRenderer {
             probe_map: None,
             probe_key: None,
             probe_status: "未启用反射探针（用 HDRI / 程序化环境）".to_owned(),
-            pass_ms: std::cell::Cell::new([0.0; 7]),
+            pass_ms: std::cell::Cell::new([0.0; 8]),
             shadow_cache: std::cell::RefCell::new(None),
+            rt_cache: std::cell::RefCell::new(None),
         };
         me.load_assets();
         me
@@ -2807,6 +3217,8 @@ impl SceneRenderer {
         prs.shadows = false;
         prs.ssao = false;
         prs.ssr = false;
+        prs.raytrace = false;
+        prs.rt_strength = 0.0;
         prs.fog = false;
         prs.bloom = 0.0;
         prs.vignette = 0.0;
@@ -3487,11 +3899,60 @@ impl SceneRenderer {
         }
         let ms_ssao = t_ssao.elapsed().as_secs_f32() * 1000.0;
         // 3.6) 屏幕空间反射（v0.86.0）：光滑 / 金属表面反射屏幕内可见的场景几何。
+        // v0.93.0：光追反射开启时替代 SSR（避免同一高光被两种反射重复叠加）。
+        let rt_enabled = rs.raytrace && rs.rt_strength > 0.001;
         let t_ssr = Instant::now();
-        if rs.ssr && rs.ssr_strength > 0.001 {
+        if !rt_enabled && rs.ssr && rs.ssr_strength > 0.001 {
             apply_ssr(&mut hdr, &depth, &normals, &gloss, w, h, rs.ssr_strength);
         }
         let ms_ssr = t_ssr.elapsed().as_secs_f32() * 1000.0;
+        // 3.6b) 光线追踪反射（v0.93.0）：BVH 按三角形指纹缓存（与阴影图同键），命中按材质 + 阴影着色。
+        let t_rt = Instant::now();
+        if rt_enabled {
+            let key = shadow_cache_key(&tris);
+            let mut cache = self.rt_cache.borrow_mut();
+            let hit = matches!(cache.as_ref(), Some((k, _)) if *k == key);
+            if !hit {
+                *cache = RtBvh::build(&tris).map(|b| (key, b));
+            }
+        } else if self.rt_cache.borrow().is_some() {
+            *self.rt_cache.borrow_mut() = None;
+        }
+        if rt_enabled {
+            let guard = self.rt_cache.borrow();
+            if let Some((_, bvh)) = guard.as_ref() {
+                apply_raytrace(
+                    &mut hdr,
+                    &depth,
+                    &normals,
+                    &gloss,
+                    w,
+                    h,
+                    rs.rt_strength,
+                    eye,
+                    right,
+                    up,
+                    fwd,
+                    bvh,
+                    &mats,
+                    &tex_list,
+                    shadow,
+                    rs.shadow_strength,
+                    rs.shadow_softness,
+                    shade_env,
+                    if rs.ibl {
+                        rs.ibl_strength
+                    } else if probe_active {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                    rs.hdri_rot,
+                    rs.hdri_exposure,
+                );
+            }
+        }
+        let ms_rt = t_rt.elapsed().as_secs_f32() * 1000.0;
         // 3.7) 大气雾（v0.87.0）：距离雾 + 指数高度衰减 + 太阳前向散射，只雾化几何像素。
         let t_fog = Instant::now();
         if rs.fog && rs.fog_density > 0.001 {
@@ -3510,8 +3971,9 @@ impl SceneRenderer {
         let rgba = post_process_impl(&hdr, &depth, w, h, &self.settings, env_active.is_some());
         let ms_post = t_post.elapsed().as_secs_f32() * 1000.0;
         // v0.90.0：分阶段耗时（光栅 / 阴影图 / SSAO / SSR / 大气雾 / 后处理）。
-        self.pass_ms
-            .set([ms_raster, ms_shadow, ms_ssao, ms_ssr, ms_fog, ms_post, ms_rays]);
+        self.pass_ms.set([
+            ms_raster, ms_shadow, ms_ssao, ms_ssr, ms_fog, ms_post, ms_rays, ms_rt,
+        ]);
 
         (rgba, ptris.len() as u32)
     }
@@ -4955,6 +5417,7 @@ mod tests {
         let cam = k.cam;
         let mut r = SceneRenderer::new(Some(&assets_dir()));
         r.settings = RenderSettings::preset(1); // 电影：阴影 / SSAO / SSR / 雾 / 后处理全开
+        r.settings.raytrace = false; // 光追开启会替代 SSR（二者互斥）；光追阶段耗时由 s96 覆盖
         r.settings.ibl = false;
         r.settings.probe = false;
         r.settings.hdri.clear();
@@ -4970,10 +5433,11 @@ mod tests {
         r.settings.ssr = false;
         r.settings.fog = false;
         r.settings.godrays = false;
+        r.settings.raytrace = false;
         let _ = r.render_pixels(k.doc.scene(), &cam, 320, 220);
         let q = r.pass_ms.get();
         assert!(
-            q[1] < 0.05 && q[2] < 0.05 && q[3] < 0.05 && q[4] < 0.05 && q[6] < 0.05,
+            q[1] < 0.05 && q[2] < 0.05 && q[3] < 0.05 && q[4] < 0.05 && q[6] < 0.05 && q[7] < 0.05,
             "关掉的阶段应≈0：{q:?}"
         );
         assert!(q[0] > 0.0 && q[5] > 0.0, "光栅与后处理始终有时耗：{q:?}");
@@ -5100,4 +5564,84 @@ mod tests {
         let (c, _) = r.render_pixels(k.doc.scene(), &k.cam, 320, 220);
         assert_eq!(a, c, "关掉体积光应逐字节回到无体积光画面");
     }
+
+    #[test]
+    fn s96_cpu_bvh_traces_reflections_and_replaces_ssr() {
+        let mk = |p: [[f32; 3]; 3]| RTri {
+            p,
+            n: [[0.0, 0.0, 1.0]; 3],
+            uv: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            mat: 0,
+        };
+        // 合成平面 z=0 上的直角三角形：从上方垂直射下命中 t=100
+        let bvh = RtBvh::build(&[mk([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [0.0, 100.0, 0.0]])])
+            .expect("单个三角形也能建 BVH");
+        let hit = bvh
+            .intersect([25.0, 25.0, 100.0], [0.0, 0.0, -1.0], 0.01, 1.0e9)
+            .expect("中心上方射线应命中");
+        assert!((hit.t - 100.0).abs() < 1e-3, "命中距离应为 100（{}）", hit.t);
+        assert!((hit.u - 0.25).abs() < 1e-3 && (hit.v - 0.25).abs() < 1e-3, "重心坐标应为 (0.25,0.25)");
+        assert!(bvh
+            .intersect([500.0, 25.0, 100.0], [0.0, 0.0, -1.0], 0.01, 1.0e9)
+            .is_none(), "平面外射线不应命中");
+        assert!(bvh
+            .intersect([25.0, 25.0, 100.0], [0.0, 0.0, 1.0], 0.01, 1.0e9)
+            .is_none(), "背向射线不应命中");
+        // 16 个三角形：中位数划分后的 BVH 仍能命中每一个
+        let mut many = Vec::new();
+        for i in 0..16 {
+            let x = i as f32 * 20.0;
+            many.push(mk([[x, 0.0, 0.0], [x + 10.0, 0.0, 0.0], [x, 10.0, 0.0]]));
+        }
+        let bvh = RtBvh::build(&many).expect("多三角形 BVH");
+        assert!(bvh.nodes.len() > 1, "16 个三角形应分成多节点");
+        for i in 0..16 {
+            let x = i as f32 * 20.0 + 2.0;
+            assert!(
+                bvh.intersect([x, 2.0, 50.0], [0.0, 0.0, -1.0], 0.01, 1.0e9).is_some(),
+                "第 {i} 个三角形应命中"
+            );
+        }
+        // 真实场景 + HDRI，靠近看水晶：开光追应明显改写反射像素；光追阶段入账；关掉逐字节还原
+        let src = assets_dir().join("scenes/crystal_slice.scene");
+        let k = crate::kernel_scene::open_for_test(&src).expect("打开真实场景");
+        let mut cam = k.cam;
+        cam.dist = 7_000.0;
+        let mut r = SceneRenderer::new(Some(&assets_dir()));
+        r.settings = RenderSettings::preset(3);
+        r.settings.shadows = true;
+        r.settings.ssao = false;
+        r.settings.fog = false;
+        r.settings.godrays = false;
+        r.settings.ibl = true;
+        let _ = r.load_hdri("hdri/golden_hour.hdr").expect("加载示例 HDRI");
+        r.settings.hdri = "hdri/golden_hour.hdr".to_string();
+        r.settings.ssr = true;
+        r.settings.raytrace = false;
+        let (a, _) = r.render_pixels(k.doc.scene(), &cam, 400, 280);
+        assert!(r.rt_cache.borrow().is_none(), "关光追应清空 BVH 缓存");
+        assert!(r.pass_ms.get()[7] < 0.05, "关光追时段耗应为 0");
+        r.settings.raytrace = true;
+        r.settings.rt_strength = 0.85;
+        let (b, _) = r.render_pixels(k.doc.scene(), &cam, 400, 280);
+        assert!(r.rt_cache.borrow().is_some(), "开光追后 BVH 应入缓存");
+        let rt_ms = r.pass_ms.get()[7];
+        assert!(rt_ms > 0.0 && rt_ms < 5000.0, "光追阶段应有时耗（{rt_ms} ms）");
+        assert!(r.pass_ms.get()[3] < 0.05, "光追开启时 SSR 被替代应为 0");
+        let mut changed = 0usize;
+        for (x, y) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+            let d = (x[0] as i32 - y[0] as i32).abs()
+                + (x[1] as i32 - y[1] as i32).abs()
+                + (x[2] as i32 - y[2] as i32).abs();
+            if d > 8 {
+                changed += 1;
+            }
+        }
+        assert!(changed > 100, "光追反射应改写水晶区域像素（changed={changed}）");
+        r.settings.raytrace = false;
+        let (c, _) = r.render_pixels(k.doc.scene(), &cam, 400, 280);
+        assert_eq!(a, c, "关掉光追应逐字节回到 SSR 画面");
+        assert!(r.rt_cache.borrow().is_none(), "关掉后应清空 BVH 缓存");
+    }
+
 }

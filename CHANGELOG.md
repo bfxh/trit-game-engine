@@ -1,5 +1,17 @@
 # 更新日志
-# 更新日志
+
+## v0.93.0 — 2026-12-24
+
+第 96 轮：新增 CPU BVH 光线追踪反射（纯 CPU 软件混合光追：对金属 / 光滑像素发 1 次反射光线，开启时替代 SSR）。
+
+- **渲染**：`RenderSettings` 新增 `raytrace: bool`（默认关）与 `rt_strength: f32`（0–1.0，默认 0.85，NaN 回默认、夹紧 0–1）；`key()` 29 → 31 槽；预设 1 电影 `raytrace=true / 0.85`、预设 2 明亮 `false / 0.75`、预设 3 干净 `false / 0.85`；`pass_ms` 7 → 8 槽（第 8 项光追，性能卡分阶段文案「光栅 · 阴影图 · SSAO · SSR · 光追 · 大气雾 · 体积光 · 后处理」）；反射探针捕获强制关光追避免递归。开启光追时跳过 SSR（二选一，不重复叠同一高光）。
+- **算法**：`RtBvh`（`BvhNode { min, max, left, right, start, count }` + 扁平重排三角形；按最长包围盒轴中位数划分，叶子 ≤ 4 三角形；AABB slab + 显式栈 64 + Möller–Trumbore 求交）。`apply_raytrace(...)`：从光栅可见表面（`depth > 0`、粗糙度 ≤ 0.8、法线有效）重建世界位置 / 世界法线，沿反射向量 `R = 2(N·V)N − V` 发 1 条光线（每像素最多 1 条）；命中点重心插值法线与 UV，按同一套主光阴影 + 材质贴图 + IBL 调用 `shade()` 着色，按 `strength × (1−粗糙度)² × (0.40 + 0.60·min(Fresnel×2.2, 1))` 混入（`hdr = hdr·(1−w) + 命中色·w`）；未命中保留 IBL 环境反射；按行带多线程。BVH 复用阴影图指纹 `shadow_cache_key` 缓存到 `SceneRenderer.rt_cache`，场景变化自动重建，关光追即清空。纯 CPU 混合光追（反射通道），不是 GPU 硬件光追；仓库里没有三进制实现（`TRIT` 只是产品名，底层全是二进制位运算 / f32）。
+- **UI**：右栏渲染页「屏幕空间反射（SSR）」与「环境光（IBL）」之间新增「光线追踪（CPU BVH）」卡（开 / 关 chip + 强度 drag + 说明）；顶部简介与性能卡同步。
+- **测试**：新增 `s96_cpu_bvh_traces_reflections_and_replaces_ssr`（合成三角形：命中 t=100、重心 (0.25,0.25)、平面外 / 背向不命中；16 三角形多节点 BVH 每个都能命中；真实 crystal_slice + `hdri/golden_hour.hdr`、相机拉近到 7 m、400×280：开光追改写 >100 像素、`pass_ms[7] > 0`、SSR 阶段 <0.05 ms、BVH 入缓存、关掉逐字节还原并清空缓存）；`s83` 补 raytrace 字段 / NaN→0.85 / 夹紧 0 与 1 / 进键 / 预设；persist roundtrip 补落盘与旧档默认（关 / 0.85）；`s93` 分阶段测试同步（SSR 与光追互斥，光追耗时由 s96 覆盖）。editor-app 191 passed / 1 ignored，editor-core 47，ui-kit 3，check 0 warning。
+- **实拍（滚轮拉近到 19.0 m，148 三角形 · 20 实体，两张同视角同参数；golden_hour HDRI + 雾 + 体积光 0.70 + SSR/光追二选一）**：
+  - `s96-01-raytrace-on.png`：光追开 0.85——HUD 64.5 ms，性能卡合计 52.1 ms = 光栅 20.1 · 阴影图 0.0 · SSAO 9.4 · SSR 0.0 · 光追 2.5 · 大气雾 7.7 · 体积光 8.4 · 后处理 4.0；SSR 0.0 表示被光追替代。
+  - `s96-02-raytrace-off.png`：光追关（SSR 开 0.85）——HUD 64.4 ms，合计 52.1 ms = 光栅 20.0 · 阴影图 0.0 · SSAO 9.3 · SSR 2.2 · 光追 0.0 · 大气雾 8.0 · 体积光 8.3 · 后处理 4.2；与开图 3D 区 798×535 像素差 >2 共 7,688 像素、最大 24（水晶与地面反射变化）。
+  - `s96-03-raytrace-card.png`：右栏滚到「SSR → 光线追踪（CPU BVH）→ 环境光（IBL）」——开 chip 高亮、强度 0.85、说明完整不溢出；HUD 53.9 ms；顶栏 `00.093.0`。
 
 ## v0.92.0 — 2026-12-24
 

@@ -698,7 +698,7 @@ pub fn draw_render_page(
     s: &mut RenderSettings,
     hdri_status: &str,
     probe_status: &str,
-    pass_ms: [f32; 7],
+    pass_ms: [f32; 8],
 ) -> bool {
     let before = s.clone().sanitized();
     page_scroll(ui, |ui| {
@@ -706,7 +706,7 @@ pub fn draw_render_page(
             insp::note(
                 ui,
                 theme,
-                "场景视口走线性 HDR 光栅化 + 后处理管线：主光方向阴影（PCSS 软阴影）→ SSAO 环境光遮蔽 → 屏幕空间反射（SSR）→ IBL / HDRI / 反射探针环境光 → 大气雾 → 曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB。参数改完立刻重渲（相机 / 场景 / 设置都在缓存键里），偏好随 ui.toml 落盘。",
+                "场景视口走线性 HDR 光栅化 + 后处理管线：主光方向阴影（PCSS 软阴影）→ SSAO 环境光遮蔽 → 屏幕空间反射（SSR）/ CPU 光追反射（二选一）→ IBL / HDRI / 反射探针环境光 → 大气雾 → 曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB。参数改完立刻重渲（相机 / 场景 / 设置都在缓存键里），偏好随 ui.toml 落盘。",
             );
         });
         ui.add_space(8.0);
@@ -735,8 +735,8 @@ pub fn draw_render_page(
             ui.label(w::dim(
                 theme,
                 &format!(
-                    "上次渲染分阶段（合计 {:.1} ms，不含天空预填 / 场景准备；阴影图 0 = 命中缓存 / 未启用）：光栅 {:.1} · 阴影图 {:.1} · SSAO {:.1} · SSR {:.1} · 大气雾 {:.1} · 体积光 {:.1} · 后处理 {:.1} ms",
-                    sum, pass_ms[0], pass_ms[1], pass_ms[2], pass_ms[3], pass_ms[4], pass_ms[6], pass_ms[5]
+                    "上次渲染分阶段（合计 {:.1} ms，不含天空预填 / 场景准备；阴影图 0 = 命中缓存 / 未启用）：光栅 {:.1} · 阴影图 {:.1} · SSAO {:.1} · SSR {:.1} · 光追 {:.1} · 大气雾 {:.1} · 体积光 {:.1} · 后处理 {:.1} ms",
+                    sum, pass_ms[0], pass_ms[1], pass_ms[2], pass_ms[3], pass_ms[7], pass_ms[4], pass_ms[6], pass_ms[5]
                 ),
             ));
         });
@@ -821,6 +821,24 @@ pub fn draw_render_page(
                 ui.label(w::dim(theme, "0–1.0"));
             });
             ui.label(w::dim(theme, "光滑 / 金属表面沿反射向量在深度缓冲里步进（最多 44 步），反射屏幕内可见的场景几何；按 Fresnel × (1−粗糙度)² 衰减并做 3×3 平滑，粗糙度 > 0.8 不参与；屏幕外的反射仍由环境贴图兜底。"));
+        });
+        ui.add_space(8.0);
+        card(ui, theme, "光线追踪（CPU BVH）", None, |ui| {
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "光追", 60.0);
+                if w::chip(ui, theme, "开", s.raytrace).clicked() {
+                    s.raytrace = true;
+                }
+                if w::chip(ui, theme, "关", !s.raytrace).clicked() {
+                    s.raytrace = false;
+                }
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "强度", 60.0);
+                w::drag_value(ui, &mut s.rt_strength, 0.01, 70.0);
+                ui.label(w::dim(theme, "0–1.0"));
+            });
+            ui.label(w::dim(theme, "CPU 软件 BVH（中位数划分，叶子 ≤ 4 三角形）+ Möller–Trumbore 求交：对金属 / 光滑像素沿世界反射向量发 1 次反射光线（每像素最多 1 条），命中点按同一套主光阴影 + 材质贴图 + IBL 着色，按 Fresnel × (1−粗糙度)² 混入；开启时替代 SSR（不再叠加屏幕空间反射），未命中保留 IBL 环境反射，粗糙度 > 0.8 不参与。BVH 与阴影图同指纹缓存，场景三角形不变时复用、变了自动重建，关闭光追即释放。纯 CPU 混合光追（反射通道），不是 GPU 硬件光追管线。"));
         });
         ui.add_space(8.0);
         card(ui, theme, "环境光（IBL）", None, |ui| {
@@ -1024,7 +1042,7 @@ pub fn draw_render_page_temp(ui: &mut Ui, theme: &Theme) {
         .ctx()
         .data(|d| d.get_temp::<RenderSettings>(id))
         .unwrap_or_default();
-    let _ = draw_render_page(ui, theme, &mut s, "", "", [0.0; 7]);
+    let _ = draw_render_page(ui, theme, &mut s, "", "", [0.0; 8]);
     ui.ctx().data_mut(|d| d.insert_temp(id, s));
 }
 
@@ -1355,6 +1373,8 @@ mod tests {
             render_scale: f32::NAN,
             godrays: true,
             godray_strength: f32::NAN,
+            raytrace: true,
+            rt_strength: f32::NAN,
         }
         .sanitized();
         assert_eq!(bad.exposure, 1.0);
@@ -1380,6 +1400,8 @@ mod tests {
         assert_eq!(d.render_scale, 1.0, "默认渲染缩放 1.0");
         assert_eq!(bad.godray_strength, 0.55, "体积光强度 NaN 回默认 0.55");
         assert!(!d.godrays, "默认不开体积光");
+        assert_eq!(bad.rt_strength, 0.85, "光追强度 NaN 回默认 0.85");
+        assert!(!d.raytrace, "默认不开光追");
         assert!(!d.probe, "默认反射探针关");
         assert_eq!((d.probe_x, d.probe_y, d.probe_z), (0.0, 1600.0, 0.0), "探针默认位置 (0,1600,0)");
         assert!(!d.fog, "默认大气雾关");
@@ -1496,6 +1518,21 @@ mod tests {
         let mut gr_hi = d.clone();
         gr_hi.godray_strength = 9.0;
         assert_eq!(gr_hi.sanitized().godray_strength, 1.0);
+        // v0.93.0：光追开关与强度进缓存键；电影预设默认开光追；夹紧 0..1
+        assert!(RenderSettings::preset(1).raytrace, "电影预设默认开光追");
+        assert!(!RenderSettings::preset(2).raytrace && !RenderSettings::preset(3).raytrace);
+        let mut rt = d.clone();
+        rt.raytrace = true;
+        assert_ne!(rt.key(), d.key());
+        let mut rts = d.clone();
+        rts.rt_strength = 0.5;
+        assert_ne!(rts.key(), d.key());
+        let mut rt_lo = d.clone();
+        rt_lo.rt_strength = -3.0;
+        assert_eq!(rt_lo.sanitized().rt_strength, 0.0);
+        let mut rt_hi = d.clone();
+        rt_hi.rt_strength = 9.0;
+        assert_eq!(rt_hi.sanitized().rt_strength, 1.0);
         let mut z = clean.clone();
         z.vignette = -0.0;
         assert_eq!(z.key(), clean.key());
