@@ -262,6 +262,9 @@ impl From<LssmjLoadError> for SliceError {
 
 /// Path of the authored slice scene document.
 pub fn slice_scene_path() -> std::path::PathBuf {
+    if let Some(p) = crate::assets::scene_override_path() {
+        return p;
+    }
     crate::assets::asset_root().join(SLICE_SCENE_RELATIVE)
 }
 

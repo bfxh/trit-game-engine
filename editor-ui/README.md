@@ -1,4 +1,8 @@
-# 引擎编辑器 · UI 面板原型（场景 / 特效 / 动画·剪辑）＋ UI 展览馆
+# TRIT 引擎编辑器（场景 / 特效 / 动画·剪辑）＋ UI 展览馆
+
+> **当前状态（2026-12-24 整理）**：主功能已推进到 **§73 实时 GLSL 着色器特效**（25 套，视口与缩略图实时绘制）；当前验收截图在 `shots/`（`s73-*.png`），历史轮次实拍统一归档到 `shots/archive/`。下文 §1–§6 为早期原型说明，§7 起按轮次追加完整开发记录，最新一条在最末；目录结构已按当前源码更新。
+>
+> 运行：`cd editor-ui && cargo run -p editor-app`；测试：`cargo test -p editor-app --offline`（§73 基线 148 passed / 1 ignored）；桌面可执行文件 `C:\Users\lbx13\Desktop\引擎编辑器.exe`。
 
 对应设计文档《游戏引擎编辑器 UI 设计文档：场景 + 特效双工作区、石墨暗场与液态玻璃》的可运行落地版。
 一个壳、三个工作区：**场景**（游戏编辑器）｜**特效**（兼容参考图那套特效工作台）｜**动画**（动作剪辑 + 动作一致性，把 B 站 ALT 时间轴插件的核心能力转成了 Rust 内建）。另附一个 **UI 展览馆**，把色板 / 组件 / 图标 / 材质 / 动效 / 文案摊开来验收。
@@ -71,49 +75,40 @@ cargo run -p gallery
 ```
 editor-ui/
 ├─ Cargo.toml                 工作区：ui-kit / editor-core / editor-app / gallery
-├─ docs/
-│  ├─ alt-to-rust.md          ALT 时间轴插件 → Rust 对照表
-│  └─ ui-review-v1.md         缺点自查 / 修复记录 / 欠账清单
+├─ docs/                      alt-to-rust.md、ui-review-v1.md
 ├─ ui-kit/                    设计系统（编辑器和展览馆共用，唯一来源）
-│  ├─ theme.toml              ★ 所有 token：颜色、圆角、玻璃、动效。改这里两个程序一起变
-│  └─ src/
-│     ├─ theme.rs             读 theme.toml → Color32，套到 egui Style；Variant（默认 / 高对比 / 色弱）
-│     ├─ motion.rs            ★ 动效 token：90 / 140 / 200 ms + ease-out；「减少动效」时全部归零
-│     ├─ widgets.rs           chip（带 140ms 状态过渡）/ 搜索框 / 拖拽数值 / empty_steps …
-│     ├─ glass.rs             液态玻璃的「样式层」：tint + 描边 + 顶部高光 + 宽软阴影；glass_show 容器
-│     ├─ backdrop.rs          ★ 液态玻璃的「真·背景层」：glow 回调抓帧缓冲 → 高斯模糊 → 饱和度 →
-│     │                          边缘折射 / 色散 → 顶部内高光 + 底部内阴影 → 圆角合成回去
-│     └─ lib.rs               中文字体加载
-├─ editor-core/               ★ 第六轮新增：纯数据 + 工程文档（不依赖 egui，可单测）
-│  └─ src/
-│     ├─ lib.rs               pub mod anim; pub mod project; pub use project::*;
-│     ├─ anim.rs              ★ 动画 / 剪辑模型（原 editor-app/src/anim.rs 整文件搬来，零改动）：
-│     │                          17 通道 × 6 动作、关键帧采样、无损变速、入出点裁剪、
-│     │                          剪辑序列衔接、一致性检查、撤销重做（纯数据，无 UI）
-│     ├─ project.rs           ★ 工程文档模式：SceneDoc / VfxDoc / AnimDoc / ClipDoc / ChannelDoc /
-│                                WarpDoc / KeyDoc / ProjectDoc、FORMAT_VERSION、from_toml 校验 + migrate、to_toml_pretty
-│     ├─ rig3d.rs             第九轮：V3 / M3 / rx / ry / rz / rig_from_pose —— 人形 3D 骨架 FK（25 通道）
-│     ├─ skeleton.rs          ★ 第十轮：数据驱动通用骨架 —— BoneDef / Skeleton / Shape / Tint / Mode /
-│     │                           eval(skel, pose)；三套骨架 humanoid(20 骨·25 通道) / four_arm(28 骨·32 通道) /
-│     │                           tank(9 骨·16 通道) + 各自示例动作；第十一轮加 RigId::Custom、FxDef / FxKind 挂点特效表、
-│     │                           push_child_bone / remove_bone（加删骨 + 全表重编号）
-│     └─ gltf.rs              ★ 第十一轮：手写极简 glTF / GLB 骨架导入（JSON 解析 + GLB 头 + 四元数→欧拉 + BFS 建骨 + 自动缩放）
-├─ samples/tripod.gltf        ★ 第十一轮：手写示例 glTF（三脚机甲 · 16 节点 · 三条三段腿 + 传感器头 + 顶置转塔）
+│  ├─ theme.toml              颜色 / 圆角 / 玻璃 / 动效 token
+│  └─ src/                    theme.rs / motion.rs / widgets.rs / glass.rs / backdrop.rs / lib.rs
+├─ editor-core/               纯数据 + 工程文档（不依赖 egui，可单测）
+│  └─ src/                    lib.rs / anim.rs / project.rs / rig3d.rs / skeleton.rs / gltf.rs
 ├─ editor-app/                编辑器本体
-│  └─ src/
-│     ├─ main.rs              窗口启动、字体、主题、EDITOR_VIEW；`pub use editor_core::anim;` 保持旧路径
-│     ├─ app.rs               顶栏 / 状态栏 / 工作区切换 / 布局预设 / Toast（带进出场）/ 脏标记 + 标题脏标 / 关窗拦截
-│     ├─ dialog.rs            ★ 第六轮：未保存确认弹窗（打开 / 载入示例 / 退出）+ 另存为弹窗 + 暗幕
-│     ├─ persist.rs           ★ 工程 + 偏好持久化：快照 / 还原 / 原子写 / 当前工程路径 / 另存为 / 路径解析
-│     ├─ cmd.rs               ★ 统一命令表：Cmd / 菜单栏 / 右键菜单 / F1 快捷键一览 / 全局键盘路由
-│     ├─ diag.rs               ★ 全局「体检」：三工作区规则 + 状态栏胶囊 + 玻璃抽屉（一键修 / 去看）
-│     ├─ scene.rs             场景工作区：场景树 · 场景视口 · 检视器 · 底部多标签
-│     ├─ vfx.rs               特效工作区：特效库 · 预览视口 · 时间轴 · 检视器 · 底栏
-│     ├─ anim_ui.rs           ★ 动画工作区面板：动作库+检查卡 / 舞台 / 时间轴 / 检视器 + Act 分发
-│     ├─ command.rs           ⌘K 命令面板：从统一命令表生成（静态 + 实体 / 特效 / 动作动态项）
-│     └─ paint.rs             场景 / 特效 / 动画舞台的 painter 占位画面（接 wgpu 时只换这几个函数）
-└─ gallery/                   UI 展览馆（7 个馆）
-   └─ src/main.rs
+│  ├─ assets/                 舞台模型（models/）与特效库（vfx/：library.json + LFS sheets.bin）
+│  ├─ src/
+│  │  ├─ main.rs              窗口启动、字体、主题、EDITOR_VIEW
+│  │  ├─ app.rs               顶栏 / 状态栏 / 工作区切换 / Toast / 脏标记 / 关窗拦截
+│  │  ├─ scene.rs             场景工作区：场景树 / 视口 / 检视器 / 内容拆分
+│  │  ├─ kernel_scene.rs      场景内核接入（SceneDocument / trit-scene）
+│  │  ├─ render3d.rs          3D 视口渲染
+│  │  ├─ stage_actor.rs       舞台角色模型与替换
+│  │  ├─ builder.rs           实体 / 组件构建
+│  │  ├─ plugins.rs           插件管理与运行
+│  │  ├─ vfx.rs               特效工作区：特效库 / 预览 / 时间线 / 检视器 / 参数卡
+│  │  ├─ vfx_lib.rs           外部特效库（2,504 套 + 25 套着色器）
+│  │  ├─ vfx_render.rs        特效视口与缩略图渲染
+│  │  ├─ shader_fx.rs         25 套实时 GLSL 着色器（§73）
+│  │  ├─ vfx_pinyin.rs        拼音 / 首字母搜索索引
+│  │  ├─ vfx_export.rs        特效导出
+│  │  ├─ thumbs.rs / tex_cache.rs / viewport_nav.rs  缩略图、贴图缓存、视口导航
+│  │  ├─ anim_ui.rs           动画工作区：舞台 / 时间轴 / 曲线 / 检视器
+│  │  ├─ anim_project.rs      动画工程读写
+│  │  ├─ cmd.rs / command.rs  统一命令表、快捷键、⌘K 命令面板
+│  │  ├─ diag.rs / dialog.rs / persist.rs / game.rs / paint.rs
+│  │  └─ ...
+├─ gallery/                   UI 展览馆（7 个馆）
+├─ samples/                   tripod.gltf 等示例
+├─ scripts/                   shot-editor.ps1 / shot-pie-pause.ps1 真键鼠实拍脚本
+├─ shots/                     当前验收截图（§73）；archive/ 存放历史轮次截图
+└─ README.md
 ```
 
 ---
@@ -4484,11 +4479,12 @@ ender.asset / prefab.source / prefab.base / name / transform → 外观资源 / 
 - `cargo test -p editor-app --offline`：**148 passed / 0 failed / 1 ignored**（0.31 s），新增 `s73_shader_category_defaults_and_migration`。
 - `cargo build -p editor-app --release --offline`：成功（39.45 s），0 warning。
 - 运行期编译实测（`TRIT_SHADER_LOG=1`，桌面 GL）：`[shader-fx] 全部编译完成：成功 25 套，失败 0 套`（期间修掉传送门 `a` 变量重名、星尘 vec2 初始化两处 GLSL 编译错误）。
-- 真键鼠实拍（1440×900，`scripts/shot-editor.ps1` + release）：
-  - `D:\tmp\s73-shield.png`：默认相位护盾，六边护盾在人物身上实时绘制，左栏 25 套全部带「GLSL 实时」徽标，右栏「着色器」卡摘要「强度 1.40 · 细节 55% · 扭曲 45%」。
-  - `D:\tmp\s73-portal2.png`：点开「传送门」，紫色漩涡光环 + 烟雾盘实时渲染，右栏着色器卡展开三项可拖参数，FPS 60。
-  - `D:\tmp\s73-solar.png`：「日冕爆发」放射光冕铺满人物周围；`D:\tmp\s73-lava.png`：「熔岩地脉」正常混合压暗背景、黑壳 + 发光熔岩裂纹。
-  - 滚到列表底部截图（`D:\tmp\s73-scroll.png`）：极光帷幕 / 毒雾领域 / 水晶棱镜 / 水波折射 / 湮灭裂隙 / 火焰喷射 / 烈焰漩涡 / 熔岩地脉 缩略图各自实时成图，不是静态占位。
+- 真键鼠实拍（1440×900，`scripts/shot-editor.ps1` + release；截图已存入 `shots/`）：
+  - `shots/s73-shield.png`：默认相位护盾，六边护盾在人物身上实时绘制，左栏 25 套全部带「GLSL 实时」徽标，右栏「着色器」卡摘要「强度 1.40 · 细节 55% · 扭曲 45%」。
+  - `shots/s73-portal2.png`：点开「传送门」，紫色漩涡光环 + 烟雾盘实时渲染，右栏着色器卡展开三项可拖参数，FPS 60。
+  - `shots/s73-solar.png`：「日冕爆发」放射光冕铺满人物周围；`shots/s73-lava.png`：「熔岩地脉」正常混合压暗背景、黑壳 + 发光熔岩裂纹。
+  - 滚到列表底部截图（`shots/s73-scroll.png`）：极光帷幕 / 毒雾领域 / 水晶棱镜 / 水波折射 / 湮灭裂隙 / 火焰喷射 / 烈焰漩涡 / 熔岩地脉 缩略图各自实时成图，不是静态占位。
+  - `shots/s73-nebula.png`、`shots/s73-intensity.png`：星云涌动与右栏强度参数调节实拍。
 - 桌面 exe 已更新：**176,810,371 字节，SHA-256 `90FFDB5DD474760877F8AB7D50B969CE9E6C8CF675E4D08CDA49A0E2D5643E4C`**。
 
 ### ⑤ 改动文件

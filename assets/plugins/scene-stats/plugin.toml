@@ -1,0 +1,33 @@
+# scene-stats —— 编辑器插件示例（外部脚本类 + 设置项）
+# 放进去后：顶栏「插件」菜单 / Ctrl+K 搜「统计」/ 插件管理器里都能执行；
+# 脚本从环境变量拿到当前场景文件，统计实体和组件，输出到「输出」页。
+# [[settings]] 里的 top_n 在插件管理器里可改，执行时以 TRIT_SET_TOP_N 传给脚本。
+
+id = "scene-stats"
+name = "场景统计（示例脚本插件）"
+version = "0.2.0"
+author = "trit-editor"
+description = "演示「脚本插件」：plugin.toml 声明一条 shell 命令，点执行时运行插件目录里的 stats.ps1，统计当前场景的实体数 / 组件数 / 组件 Top N 并输出到底栏「输出」页（N 来自设置项 top_n）。另外转发一条内置「构建」命令，演示 kind = builtin。"
+api = 1
+default_enabled = true
+
+[[commands]]
+id = "stats"
+title = "统计当前场景（脚本）"
+tip = "运行 stats.ps1：统计当前场景的实体 / 组件，输出到「输出」页（异步流式）"
+kind = "shell"
+program = "powershell"
+args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "stats.ps1"]
+
+[[commands]]
+id = "build"
+title = "跑一轮构建（转发内置命令 build）"
+tip = "kind = builtin：把清单里的 cmd = \"build\" 转发给编辑器内置命令（等同 构建）"
+kind = "builtin"
+cmd = "build"
+
+[[settings]]
+id = "top_n"
+title = "组件 Top N"
+summary = "stats.ps1 列出前几个组件（TRIT_SET_TOP_N）"
+default = { kind = "int", value = 6 }

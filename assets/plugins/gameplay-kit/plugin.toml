@@ -1,0 +1,42 @@
+# gameplay-kit —— 编辑器插件示例（组件包类）
+# 启用后这些组件会出现在检视器「＋ 加组件」的候选芯片里，默认值直接来自下面的 default。
+
+id = "gameplay-kit"
+name = "Gameplay 组件包"
+version = "0.1.0"
+author = "trit-editor"
+description = "演示「组件模板」：在 plugin.toml 的 [[components]] 里声明玩法组件（名字 + 默认值 + 说明）。启用后检视器「＋ 加组件」多出 5 个强调色芯片，点一下按清单里的默认值 SetComponent；手动输入组件名也会命中同一份默认值。"
+api = 1
+default_enabled = true
+
+[[commands]]
+id = "validate"
+title = "构建（玩法组件校验转发）"
+tip = "kind = builtin：转发编辑器内置命令 build"
+kind = "builtin"
+cmd = "build"
+
+[[components]]
+name = "health.max"
+summary = "最大生命值"
+default = { kind = "int", value = 100 }
+
+[[components]]
+name = "health.regen"
+summary = "每秒回血（浮点）"
+default = { kind = "float", value = 1.5 }
+
+[[components]]
+name = "pickup.value"
+summary = "拾取分值"
+default = { kind = "int", value = 10 }
+
+[[components]]
+name = "spawn.tag"
+summary = "生成物标签"
+default = { kind = "text", value = "enemy" }
+
+[[components]]
+name = "collider.half_mm"
+summary = "包围盒半长（vec3i 毫米）"
+default = { kind = "vec3", value = [400, 400, 400] }

@@ -112,6 +112,9 @@ impl DemoMode {
 
 /// Path of the authored generic demo scene under `images/../assets`.
 pub fn demo_scene_path() -> PathBuf {
+    if let Some(p) = crate::assets::scene_override_path() {
+        return p;
+    }
     crate::assets::asset_root().join(DEMO_SCENE_RELATIVE)
 }
 

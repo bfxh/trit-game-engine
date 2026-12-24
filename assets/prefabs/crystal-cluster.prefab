@@ -1,0 +1,95 @@
+trit-prefab 1
+name "crystal-cluster"
+entity 0
+parent none
+component name text:"crystal-cluster"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(0,1600,0)}
+end
+entity 1
+parent 0
+component collectible true
+component model text:"44444444444444444444444444444444"
+component name text:"crystal-1"
+component render.asset int:10
+component render.half_mm vec3i(180,180,180)
+component spin.rate_mdeg_s int:60
+component texture text:"33333333333333333333333333333333"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(0,0,4500)}
+end
+entity 2
+parent 0
+component collectible true
+component model text:"44444444444444444444444444444444"
+component name text:"crystal-2"
+component render.asset int:11
+component render.half_mm vec3i(180,180,180)
+component spin.rate_mdeg_s int:-45
+component texture text:"33333333333333333333333333333333"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(4800,0,7500)}
+end
+entity 3
+parent 0
+component collectible true
+component model text:"44444444444444444444444444444444"
+component name text:"crystal-3"
+component render.asset int:12
+component render.half_mm vec3i(180,180,180)
+component spin.rate_mdeg_s int:60
+component texture text:"33333333333333333333333333333333"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(-5200,0,9000)}
+end
+entity 4
+parent 0
+component collectible true
+component model text:"44444444444444444444444444444444"
+component name text:"crystal-4"
+component render.asset int:13
+component render.half_mm vec3i(180,180,180)
+component spin.rate_mdeg_s int:-45
+component texture text:"33333333333333333333333333333333"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(9500,0,2500)}
+end
+entity 5
+parent 0
+component collectible true
+component model text:"44444444444444444444444444444444"
+component name text:"crystal-5"
+component render.asset int:14
+component render.half_mm vec3i(180,180,180)
+component spin.rate_mdeg_s int:60
+component texture text:"33333333333333333333333333333333"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(-9000,0,1000)}
+end
+entity 6
+parent 0
+component collectible true
+component model text:"44444444444444444444444444444444"
+component name text:"crystal-6"
+component render.asset int:15
+component render.half_mm vec3i(180,180,180)
+component spin.rate_mdeg_s int:-45
+component texture text:"33333333333333333333333333333333"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(6000,0,-4000)}
+end
+entity 7
+parent 0
+component collectible true
+component model text:"44444444444444444444444444444444"
+component name text:"crystal-7"
+component render.asset int:16
+component render.half_mm vec3i(180,180,180)
+component spin.rate_mdeg_s int:60
+component texture text:"33333333333333333333333333333333"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(-6500,0,-5500)}
+end
+entity 8
+parent 0
+component collectible true
+component model text:"44444444444444444444444444444444"
+component name text:"crystal-8"
+component render.asset int:17
+component render.half_mm vec3i(180,180,180)
+component spin.rate_mdeg_s int:-45
+component texture text:"33333333333333333333333333333333"
+component transform map{"rotation_q30":list[int:0,int:0,int:0,int:1073741824],"scale_q16":list[int:65536,int:65536,int:65536],"translation_mm":vec3i(0,0,-9000)}
+end

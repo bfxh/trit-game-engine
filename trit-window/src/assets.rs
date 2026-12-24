@@ -42,6 +42,14 @@ pub fn asset_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets")
 }
 
+/// PIE 场景覆盖：编辑器「▶ 运行」把当前内核场景（含未保存编辑）写成临时 `.scene`，
+/// 通过环境变量 `TRIT_WINDOW_SCENE` 交给游戏进程启动时读取。没设 / 为空 → `None`（走工程默认场景）。
+pub fn scene_override_path() -> Option<PathBuf> {
+    std::env::var_os("TRIT_WINDOW_SCENE")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
 /// Path of the committed cooked project file.
 pub fn cook_project_path() -> PathBuf {
     asset_root().join(COOK_PROJECT_RELATIVE)

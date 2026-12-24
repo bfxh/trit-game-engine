@@ -18,3 +18,17 @@ assets/generated/
 
 # Local machine-specific cargo target-dir overrides
 .cargo/
+
+# Runtime / cook outputs and local build products
+build/
+assets/prefabs/.bases/
+*.log
+*.bak
+Thumbs.db
+.DS_Store
+
+# Prebuilt local helper binaries (build from source under trit-cook-lssmj / tools)
+tools/*.exe
+
+# Editor debug captures (delivered acceptance shots live in editor-ui/shots/ or shots/archive/)
+editor-ui/shots/_dbg*.png
