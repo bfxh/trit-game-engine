@@ -181,7 +181,7 @@ pub struct LibEffect {
     pub zh: &'static str,
     /// 纯英文显示名。
     pub en: &'static str,
-    /// 1 = 引擎转换，2 = 序列帧（PVFX），3 = 像素特效，4 = 写实，5 = 二次元，6 = 风格化。
+    /// 1 = 引擎转换，2 = 序列帧（PVFX），3 = 像素特效，4 = 写实，5 = 二次元，6 = 风格化，7 = 实时着色器（GLSL）。
     pub source: u8,
     pub dur: f32,
     pub size_mb: f32,
@@ -192,6 +192,8 @@ pub struct LibEffect {
     pub defs: &'static [LayerDef],
     /// 高光时刻（秒）：卡片缩略图 / 未选中静态预览停在这一刻，不再统一取 38% 落到尾段。
     pub hero: f32,
+    /// 实时着色器特效在 `shader_fx` 里的编号（普通贴图 / 序列帧特效为 None）。
+    pub shader: Option<u8>,
 }
 
 pub struct Library {
@@ -538,8 +540,35 @@ impl Library {
                 layers,
                 hero,
                 defs,
+                shader: None,
             });
             let _ = ei;
+        }
+        // 实时着色器特效（GLSL）：程序代码内置，不需要贴图 / sheets.bin。
+        // 每套只有 1 个「着色器核心」组件层，整套特效仍按用户明确点「拆分」才拆。
+        for sd in crate::shader_fx::defs() {
+            let defs: &'static [LayerDef] = Box::leak(Box::new([LayerDef {
+                name: sd.key,
+                zh: sd.zh,
+                en: sd.en,
+                track: 0,
+            }]));
+            index.insert(sd.key, effects.len());
+            effects.push(LibEffect {
+                key: sd.key,
+                name: sd.key,
+                zh: sd.zh,
+                en: sd.en,
+                source: 7,
+                dur: sd.dur,
+                size_mb: 0.0,
+                accent: sd.accent,
+                sheet: None,
+                layers: Vec::new(),
+                defs,
+                hero: (sd.dur * 0.45).clamp(0.15, sd.dur),
+                shader: Some(sd.id),
+            });
         }
         Self {
             textures,
@@ -722,6 +751,11 @@ mod tests {
                 let t = l.textures[s.tex];
                 assert!(t.len > 0 && t.off + t.len <= SHEETS_BIN.len());
                 assert!(s.frames <= s.cols * s.rows);
+            } else if let Some(sid) = e.shader {
+                assert_eq!(e.source, 7);
+                assert!(e.layers.is_empty());
+                assert_eq!(e.defs.len(), 1);
+                assert_eq!(crate::shader_fx::def(sid).map(|d| d.key), Some(e.key));
             } else {
                 assert!(!e.layers.is_empty());
                 assert_eq!(e.layers.len(), e.defs.len());
@@ -738,15 +772,32 @@ mod tests {
         assert!(l.effects.iter().any(|e| e.source == 4));
         assert!(l.effects.iter().any(|e| e.source == 5));
         assert!(l.effects.iter().any(|e| e.source == 6));
+        assert!(l.effects.iter().any(|e| e.source == 7));
         assert!(l.effects.iter().any(|e| e.source >= 4 && e.sheet.map(|s| s.flat).unwrap_or(false)));
+        assert!(l.effects.iter().filter(|e| e.source == 7).count() >= 20);
         assert!(l.effects.len() >= 1230, "三风格 +90 套后应超过 1230，当前 {}", l.effects.len());
     }
 
     #[test]
     fn combo_library_deduplicates_same_shapes_and_keeps_each_once() {
         let l = lib();
-        // 第 72 轮：去掉「同形态换色 / 换动势」副本后，外部特效 = 旧库去重 2,156 + combo 348
-        assert_eq!(l.effects.len(), 2504, "去重后外部特效数");
+        // 第 72 轮：去掉「同形态换色 / 换动势」副本后，外部特效 = 旧库去重 2,156 + combo 348；
+        // 第 73 轮追加实时着色器（GLSL）特效，不占贴图。
+        assert_eq!(
+            l.effects.len(),
+            2504 + crate::shader_fx::defs().len(),
+            "去重外部特效 + 实时着色器总条数"
+        );
+        let shaders: Vec<_> = l.effects.iter().filter(|e| e.source == 7).collect();
+        assert_eq!(shaders.len(), crate::shader_fx::defs().len());
+        let (mut zhs, mut ens) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+        for e in &shaders {
+            assert!(e.shader.is_some());
+            assert!(e.zh.starts_with(|c: char| !c.is_ascii()) || e.zh == e.en || !e.zh.is_empty());
+            assert!(zhs.insert(e.zh), "着色器重复中文名 {}", e.zh);
+            assert!(ens.insert(e.en), "着色器重复英文名 {}", e.en);
+            assert!(e.dur >= 0.5);
+        }
         let combo: Vec<_> = l.effects.iter().filter(|e| e.key.starts_with("combo:")).collect();
         assert_eq!(combo.len(), 348, "每个不同形态只留一套，不再按 25 配色复制 9000 套");
         let (mut zh, mut en) = (std::collections::HashSet::new(), std::collections::HashSet::new());
@@ -857,7 +908,7 @@ mod tests {
             assert!(!e.en.chars().any(|c| is_han(c) || is_kana(c)), "英文名含汉字/假名 {} -> {}", e.key, e.en);
             assert!(zh_seen.insert(e.zh), "中文名重复 {} -> {}", e.key, e.zh);
             assert!(en_seen.insert(e.en), "英文名重复 {} -> {}", e.key, e.en);
-            assert_eq!(e.defs.len(), if e.sheet.is_some() { 1 } else { e.layers.len() }, "{}", e.key);
+            assert_eq!(e.defs.len(), if e.sheet.is_some() || e.shader.is_some() { 1 } else { e.layers.len() }, "{}", e.key);
             for d in e.defs {
                 assert!(d.zh.chars().any(is_han), "层中文名没汉字 {} / {}", e.key, d.zh);
                 assert!(!d.zh.chars().any(|c| c.is_ascii_alphanumeric()), "层中文名含英文/数字 {} / {}", e.key, d.zh);

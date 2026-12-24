@@ -31,7 +31,7 @@ pub const KIND_KEYS: [&str; 8] = [
 /// 分类名最多几个字（左侧分类栏窄，超出截断）。
 pub const CAT_NAME_MAX: usize = 4;
 /// 最多能建多少个分类。
-pub const MAX_CATEGORIES: usize = 16;
+pub const MAX_CATEGORIES: usize = 24;
 
 /// 随轨道 / 来源自动归类的分类：按名字识别，不把上千个编号写进分类文件。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +49,8 @@ pub enum AutoCat {
     Anime,
     /// 风格化特效（source = 6）。
     Stylized,
+    /// 实时着色器特效（source = 7，GLSL 程序）。
+    Shader,
 }
 
 /// 分类名 → 是否自动归类。
@@ -71,6 +73,9 @@ pub fn auto_cat(name: &str) -> AutoCat {
     if name == "风格化" {
         return AutoCat::Stylized;
     }
+    if name == "着色器" {
+        return AutoCat::Shader;
+    }
     AutoCat::None
 }
 
@@ -82,6 +87,7 @@ fn auto_cat_source(c: AutoCat) -> Option<u8> {
         AutoCat::Realistic => Some(4),
         AutoCat::Anime => Some(5),
         AutoCat::Stylized => Some(6),
+        AutoCat::Shader => Some(7),
         _ => None,
     }
 }
@@ -248,7 +254,7 @@ pub fn default_categories() -> Vec<VfxCategory> {
             effects: kinds.iter().map(|k| KIND_KEYS[*k].to_string()).collect(),
         });
     }
-    for name in ["引擎", "像素", "写实", "二次元", "风格化"] {
+    for name in ["引擎", "像素", "写实", "二次元", "风格化", "着色器"] {
         out.push(VfxCategory {
             name: name.to_string(),
             comps: Vec::new(),
@@ -271,10 +277,21 @@ pub fn load_categories_from(path: &Path) -> Vec<VfxCategory> {
     let Ok(file) = toml::from_str::<CategoryFile>(&text) else {
         return default_categories();
     };
-    let cats = sanitize_categories(file.categories);
+    let mut cats = sanitize_categories(file.categories);
     if cats.is_empty() {
         default_categories()
     } else {
+        // 第 73 轮：老用户的分类文件里还没有「着色器」自动分类 → 补在末尾，不覆盖自定义分类。
+        if !cats.iter().any(|c| auto_cat(&c.name) == AutoCat::Shader) {
+            if cats.len() >= MAX_CATEGORIES {
+                cats.pop();
+            }
+            cats.push(VfxCategory {
+                name: "着色器".to_string(),
+                comps: Vec::new(),
+                effects: Vec::new(),
+            });
+        }
         cats
     }
 }
@@ -1025,6 +1042,23 @@ fn effect_default_params(e: &Effect) -> paint::VfxParams {
         uv_crop: crate::vfx_render::UV_CROP_FULL,
     };
     if kind >= KIND_KEYS.len() {
+        // 第 73 轮 · 实时着色器（GLSL）：用程序主色，默认加色（黑洞 / 虚空裂隙等需要压暗的用正常混合）
+        if e.source == 7 {
+            let blend = crate::vfx_lib::lib()
+                .effects
+                .get(kind.saturating_sub(KIND_KEYS.len()))
+                .and_then(|x| x.shader)
+                .and_then(crate::shader_fx::def)
+                .map(|d| if d.blend_normal { 3 } else { 0 })
+                .unwrap_or(0);
+            let mut out = p(
+                0, 0.50, 60.0, 1.20, 1.00, 0.12, 80.0, 1.40, 0.55, 0.45, 0.0, 0.0, e.color,
+                blend,
+            );
+            out.dur = e.dur;
+            out.floor_tint = e.color;
+            return out;
+        }
         // 外部特效：保留原贴图配色（主色白 = 不染色），默认正常混合，参数保持中性
         let mut out = p(
             0, 0.50, 60.0, 1.20, 1.00, 0.12, 80.0, 1.40, 0.20, 0.15, -0.10, 0.10,
@@ -1103,6 +1137,11 @@ impl Effect {
             self.zh
         }
     }
+
+    /// 是否是实时着色器（GLSL）特效。
+    pub fn is_shader(&self) -> bool {
+        self.source == 7
+    }
 }
 
 /// 第 48 轮：预览播放时每帧主动预约重绘（放在 update 里调一次）。
@@ -1139,7 +1178,8 @@ pub struct VfxState {
     /// 第 58 轮：右栏检视器各区块的展开状态（真折叠，不再用每帧重置的假开关）。
     /// 顺序：0 循环区间 · 1 颜色 · 2 地面动效 · 3 位置与大小 · 4 时长与偏移 ·
     /// 5 淡入淡出 · 6 片段速度 · 7 参数关键帧 · 8 发射器 · 9 粒子 · 10 材质 · 11 噪声与力场。
-    pub sec_open: [bool; 12],
+    /// 第 73 轮：末尾多一项给「着色器」参数卡（只有实时 GLSL 特效才显示）。
+    pub sec_open: [bool; 13],
     /// 第 60 轮：左栏排序方式（0 默认顺序 · 1 按名称 · 2 按来源）。
     pub lib_sort: u8,
     pub bottom_tab: usize,
@@ -1342,7 +1382,7 @@ impl VfxState {
             basic: true,
             // 基本页默认只展开最常用的「颜色」「位置与大小」；循环 / 地面 / 时间类先收起。
             // 高级页的四块（发射器 / 粒子 / 材质 / 噪声）默认展开，点进高级就是来看这些的。
-            sec_open: [false, true, false, false, false, false, false, false, true, true, true, true],
+            sec_open: [false, true, false, false, false, false, false, false, true, true, true, true, false],
             lib_sort: 0,
             bottom_tab: 0,
             stage: 0,
@@ -1636,7 +1676,7 @@ impl VfxState {
                 .filter(|e| e.source == 2 || e.source == 3)
                 .map(|e| paint::layers_of(e.kind).len())
                 .sum(),
-            AutoCat::Realistic | AutoCat::Anime | AutoCat::Stylized => {
+            AutoCat::Realistic | AutoCat::Anime | AutoCat::Stylized | AutoCat::Shader => {
                 let src = auto_cat_source(auto_cat(&c.name)).unwrap_or(0);
                 self.effects
                     .iter()
@@ -1674,7 +1714,7 @@ impl VfxState {
                 .iter()
                 .filter(|e| e.source == 2 || e.source == 3)
                 .count(),
-            AutoCat::Realistic | AutoCat::Anime | AutoCat::Stylized => {
+            AutoCat::Realistic | AutoCat::Anime | AutoCat::Stylized | AutoCat::Shader => {
                 let src = auto_cat_source(auto_cat(&c.name)).unwrap_or(0);
                 self.effects.iter().filter(|e| e.source == src).count()
             }
@@ -1699,7 +1739,7 @@ impl VfxState {
                 .effects
                 .get(kind)
                 .map_or(false, |e| e.source == 2 || e.source == 3),
-            AutoCat::Realistic | AutoCat::Anime | AutoCat::Stylized => {
+            AutoCat::Realistic | AutoCat::Anime | AutoCat::Stylized | AutoCat::Shader => {
                 let src = auto_cat_source(auto_cat(&c.name)).unwrap_or(0);
                 self.effects.get(kind).map_or(false, |e| e.source == src)
             }
@@ -1727,6 +1767,7 @@ impl VfxState {
             AutoCat::Realistic => e.source == 4,
             AutoCat::Anime => e.source == 5,
             AutoCat::Stylized => e.source == 6,
+            AutoCat::Shader => e.source == 7,
             AutoCat::None => {
                 if c.effects.is_empty() {
                     return false;
@@ -5229,6 +5270,7 @@ fn effect_card(
         4 => "写实",
         5 => "二次元",
         6 => "风格化",
+        7 => "着色器",
         _ => "其它",
     };
     let sub_line = match &combo_preset {
@@ -5242,6 +5284,25 @@ fn effect_card(
         FontId::proportional(9.5),
         theme.colors.text_3,
     );
+    // 第 73 轮：实时着色器卡片左上角「GLSL」徽标
+    if e.source == 7 {
+        let badge = Rect::from_min_size(
+            egui::pos2(thumb.left() + 6.0, thumb.top() + 5.0),
+            egui::vec2(46.0, 16.0),
+        );
+        ui.painter().rect_filled(
+            badge,
+            5.0,
+            egui::Color32::from_rgba_unmultiplied(8, 30, 46, 220),
+        );
+        ui.painter().text(
+            badge.center(),
+            Align2::CENTER_CENTER,
+            "GLSL 实时",
+            FontId::proportional(8.8),
+            egui::Color32::from_rgb(110, 225, 255),
+        );
+    }
     // 第 70 轮：卡片右上角「藏」收藏开关（点击只切换收藏，不打开特效）
     let star_rect = Rect::from_min_size(
         egui::pos2(thumb.right() - 25.0, thumb.top() + 5.0),
@@ -5418,6 +5479,7 @@ fn source_search_words(source: u8) -> &'static str {
         4 => "写实 realistic",
         5 => "二次元 anime",
         6 => "风格化 stylized",
+        7 => "着色器 shader glsl 实时 程序",
         _ => "其它",
     }
 }
@@ -6292,7 +6354,7 @@ impl EditorApp {
                                 .map(|e| e.layers.len())
                                 .sum();
                             format!(
-                                "特效库：{} 套（原生 {} · 引擎 {} · 序列帧 {} · 像素 {} · 写实 {} · 二次元 {} · 风格化 {}）｜ 贴图 {} 张 ｜ 外部组件 {} 个",
+                                "特效库：{} 套（原生 {} · 引擎 {} · 序列帧 {} · 像素 {} · 写实 {} · 二次元 {} · 风格化 {} · 着色器 {}）｜ 贴图 {} 张 ｜ 外部组件 {} 个",
                                 self.vfx.effects.len(),
                                 n(0),
                                 n(1),
@@ -6301,6 +6363,7 @@ impl EditorApp {
                                 n(4),
                                 n(5),
                                 n(6),
+                                n(7),
                                 tex_n,
                                 layer_n
                             )
@@ -8072,6 +8135,16 @@ impl EditorApp {
                                 )
                                 .on_hover_text("按画风筛选整套特效：写实 / 二次元 / 风格化");
                             }
+                            // 第 73 轮：着色器单独起一个小标题（不和「画风」挤在一起）
+                            if tab == 1 && auto_cat(&cname) == AutoCat::Shader {
+                                ui.add_space(2.0);
+                                ui.label(
+                                    RichText::new("实时着色器")
+                                        .size(9.5)
+                                        .color(theme.colors.text_3),
+                                )
+                                .on_hover_text("25 套独立 GLSL 实时特效：不读贴图、每帧现算，放大不模糊");
+                            }
                             let resp = w::chip(ui, theme, &cname, self.vfx.cat_filter == ci + 1);
                             if resp.clicked() {
                                 nav_action = Some(ci + 1);
@@ -8200,7 +8273,7 @@ impl EditorApp {
                                 };
                                 let next_name = match sort_mode {
                                     0 => "按名称（中文按拼音，English 按字母）",
-                                    1 => "按来源（原生 / 引擎 / 序列帧 / 像素 / 写实 / 二次元 / 风格化）",
+                                    1 => "按来源（原生 / 引擎 / 序列帧 / 像素 / 写实 / 二次元 / 风格化 / 着色器）",
                                     _ => "默认顺序",
                                 };
                                 if w::chip(ui, theme, sort_label, sort_mode != 0)
@@ -8761,6 +8834,47 @@ impl EditorApp {
                                 // 第 58 轮：基本页只放常用项。循环区间 / 地面动效默认收起，
                                 // 标题里直接带当前摘要（如「循环区间 · 整段循环」「地面动效 · 光波」），
                                 // 不展开也知道现在是什么状态；时间类卡片只在选中图层后出现。
+                                // 第 73 轮 · 实时着色器（GLSL）参数卡：只在选中着色器特效时出现
+                                if vfx.current().is_shader() {
+                                    let sh_summary = format!(
+                                        "强度 {:.2} · 细节 {:.0}% · 扭曲 {:.0}%",
+                                        vfx.brightness,
+                                        vfx.noise.clamp(0.0, 1.0) * 100.0,
+                                        vfx.turbulence.clamp(0.0, 1.0) * 100.0
+                                    );
+                                    w::section_card_summary(
+                                        ui,
+                                        theme,
+                                        "着色器",
+                                        &sh_summary,
+                                        "实时 GLSL 片段着色器：每一帧按视口分辨率现算，放大不糊。强度控制整体亮度；细节控制噪声倍频（火舌 / 星云 / 闪电的纹理密度）；扭曲让能量边缘和纹理随时间轻微摆动。颜色、位置与大小、旋转、片段速度、淡入淡出、裁剪同样作用于着色器。",
+                                        &mut sec[12],
+                                        |ui| {
+                                            ui.horizontal(|ui| {
+                                                w::prop_label(ui, theme, "强度", 58.0);
+                                                w::drag_value(ui, &mut vfx.brightness, 0.02, 8.0)
+                                                    .on_hover_text("整体发光强度（0.2–3 最自然，可推到 8 做爆闪）");
+                                                ui.label(w::dim(theme, "×"));
+                                            });
+                                            ui.horizontal(|ui| {
+                                                w::prop_label(ui, theme, "细节", 58.0);
+                                                w::drag_value(ui, &mut vfx.noise, 0.005, 1.0)
+                                                    .on_hover_text("纹理细节密度：0 = 大块柔和，1 = 密集火舌 / 星尘 / 闪电分叉");
+                                                ui.label(w::dim(theme, "0–1"));
+                                            });
+                                            ui.horizontal(|ui| {
+                                                w::prop_label(ui, theme, "扭曲", 58.0);
+                                                w::drag_value(ui, &mut vfx.turbulence, 0.005, 1.0)
+                                                    .on_hover_text("能量边缘与内部纹理的摆动幅度：0 = 稳定，1 = 剧烈翻涌");
+                                                ui.label(w::dim(theme, "0–1"));
+                                            });
+                                            ui.label(w::dim(
+                                                theme,
+                                                "GLSL 实时 · 视口 / 缩略图放大不模糊",
+                                            ));
+                                        },
+                                    );
+                                }
                                 let rng0 = vfx.loop_range();
                                 let loop_summary = match (vfx.loop_on, rng0) {
                                     (true, Some((a, b))) => {
@@ -12385,7 +12499,7 @@ mod tests {
             names,
             [
                 "光效", "粒子", "法阵", "火焰", "雷电", "爆炸", "烟雾", "雨雪", "魔法阵", "引擎",
-                "像素", "写实", "二次元", "风格化"
+                "像素", "写实", "二次元", "风格化", "着色器"
             ]
         );
         assert!(names.iter().all(|n| !n.contains("烟尘")), "默认分类里不该再有烟尘");
@@ -12429,7 +12543,8 @@ mod tests {
         assert_eq!(auto_cat(&cats[11].name), AutoCat::Realistic);
         assert_eq!(auto_cat(&cats[12].name), AutoCat::Anime);
         assert_eq!(auto_cat(&cats[13].name), AutoCat::Stylized);
-        assert!(cats[9..14].iter().all(|c| c.effects.is_empty()));
+        assert_eq!(auto_cat(&cats[14].name), AutoCat::Shader);
+        assert!(cats[9..15].iter().all(|c| c.effects.is_empty()));
 
         let mut st = VfxState::new();
         assert_eq!(st.effects.len(), 8 + crate::vfx_lib::lib().effects.len());
@@ -12438,8 +12553,8 @@ mod tests {
         st.categories = cats;
         st.cat_filter = 0;
         // 页签可见性：组件库看到 3 条轨道 + 引擎 / 像素 / 三风格；总特效看到 6 个原生类 + 来源分类
-        assert_eq!(st.visible_cats(0), vec![0, 1, 2, 9, 10, 11, 12, 13]);
-        assert_eq!(st.visible_cats(1), vec![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+        assert_eq!(st.visible_cats(0), vec![0, 1, 2, 9, 10, 11, 12, 13, 14]);
+        assert_eq!(st.visible_cats(1), vec![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
         assert_eq!(st.cat_comp_count(0), cats_track_count(&st, 0));
         assert_eq!(st.cat_comp_count(1), cats_track_count(&st, 1));
         assert_eq!(st.cat_comp_count(2), cats_track_count(&st, 2));
@@ -12490,6 +12605,87 @@ mod tests {
         }
     }
 
+    #[test]
+    fn s73_shader_category_defaults_and_migration() {
+        let defs = crate::shader_fx::defs();
+        assert_eq!(defs.len(), 25, "25 套独立 GLSL 着色器");
+        // 每套都有独立的 GLSL effect 函数体；id 连续、key / 中英文名互不重复
+        for (i, d) in defs.iter().enumerate() {
+            assert_eq!(d.id as usize, i);
+            assert!(d.key.starts_with("shader."), "{}", d.key);
+            assert!(d.body.contains("vec4 effect(vec2 p, float t)"), "{}", d.key);
+            assert!(d.world > 0.2 && d.dur >= 0.8, "{}", d.key);
+            assert_eq!(crate::shader_fx::def(d.id).map(|x| x.key), Some(d.key));
+        }
+        let uniq: std::collections::HashSet<&str> = defs.iter().map(|d| d.body).collect();
+        assert_eq!(uniq.len(), 25, "GLSL 函数体不能重复");
+
+        let mut st = VfxState::new();
+        st.categories = default_categories();
+        st.cat_filter = 0;
+        assert_eq!(auto_cat("着色器"), AutoCat::Shader);
+        assert_eq!(auto_cat_source(AutoCat::Shader), Some(7));
+        let shader_idx: Vec<usize> = st
+            .effects
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.is_shader())
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(shader_idx.len(), 25);
+        let ci = st.categories.iter().position(|c| c.name == "着色器").unwrap();
+        assert_eq!(ci, 14);
+        assert_eq!(st.cat_effect_count(ci), 25);
+        assert_eq!(st.cat_comp_count(ci), 25, "每套着色器可作为一个整体组件");
+        for &k in &shader_idx {
+            assert!(st.effect_in_cat(ci, k));
+            assert!(st.comp_in_cat(ci, k, 0));
+            assert!(!st.effect_in_cat(9, k) && !st.effect_in_cat(10, k));
+        }
+        assert_eq!(st.visible_cats(0).last().copied(), Some(14));
+        assert_eq!(st.visible_cats(1).last().copied(), Some(14));
+
+        // 默认参数：用程序主色（不是外部贴图的白）、强度 1.4、细节 55%、扭曲 45%
+        let shield = st.effects.iter().position(|e| e.key == "shader.energy_shield").unwrap();
+        let p = effect_default_params(&st.effects[shield]);
+        assert_eq!(p.color, st.effects[shield].color);
+        assert!((p.brightness - 1.4).abs() < 1e-4);
+        assert!((p.noise - 0.55).abs() < 1e-4);
+        assert!((p.turbulence - 0.45).abs() < 1e-4);
+        assert_eq!(p.blend, 0, "护盾默认加色");
+        let lava = st.effects.iter().position(|e| e.key == "shader.lava_flow").unwrap();
+        assert_eq!(effect_default_params(&st.effects[lava]).blend, 3, "熔岩默认正常混合");
+        // 搜索词能命中「着色器 / glsl / shader」
+        let toks = search_tokens("glsl");
+        assert!(shader_idx.iter().any(|&k| effect_matches_tokens(&st.effects[k], &toks)));
+        let toks_zh = search_tokens("着色器");
+        assert!(shader_idx.iter().all(|&k| effect_matches_tokens(&st.effects[k], &toks_zh)));
+
+        // 老分类文件没有「着色器」：读盘后自动补在末尾，并保留原有自定义分类
+        let dir = std::env::temp_dir().join("trit-vfx-cat-s73");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("categories.toml");
+        let old: Vec<VfxCategory> = default_categories()
+            .into_iter()
+            .filter(|c| c.name != "着色器")
+            .chain(std::iter::once(VfxCategory {
+                name: "角色技能".into(),
+                comps: Vec::new(),
+                effects: Vec::new(),
+            }))
+            .collect();
+        save_categories_to(&path, &old).unwrap();
+        let loaded = load_categories_from(&path);
+        assert_eq!(loaded.last().map(|c| c.name.as_str()), Some("着色器"));
+        assert!(loaded.iter().any(|c| c.name == "角色技能"));
+        // 已有「着色器」时不重复追加
+        save_categories_to(&path, &default_categories()).unwrap();
+        let again = load_categories_from(&path);
+        assert_eq!(again.iter().filter(|c| c.name == "着色器").count(), 1);
+        assert_eq!(again.len(), 15);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn cats_track_count_raw(n_kinds: usize, track: usize) -> usize {
         (0..n_kinds)
             .map(|k| {
@@ -12513,7 +12709,7 @@ mod tests {
 
         // 新建：新分类立刻选中；空分类在两个页签都可见（等着归类）
         let ci = st.add_category(" 角色技能 ").unwrap();
-        assert_eq!(ci, 14);
+        assert_eq!(ci, 15);
         assert_eq!(st.categories[ci].name, "角色技能");
         assert_eq!(st.cat_filter, ci + 1);
         assert!(st.visible_cats(0).contains(&ci));
@@ -12613,12 +12809,13 @@ effects = ["snow.effect"]
         )
         .unwrap();
         let clean = load_categories_from(&path);
-        assert_eq!(clean.len(), 3);
+        assert_eq!(clean.len(), 4);
         assert_eq!(clean[0].name, "治疗");
         assert_eq!(clean[0].comps, vec!["fire.effect::体积火团"]);
         assert_eq!(clean[0].effects, vec!["fire.effect"]);
         assert_eq!(clean[1].name, "一二三四");
         assert_eq!(clean[2].comps.len(), 0);
+        assert_eq!(clean[3].name, "着色器", "第 73 轮：老分类文件补上着色器自动分类");
         let _ = fs::remove_dir_all(&dir);
 
         // 删除：编号在后的分类选中位跟着前移；删除当前选中回「全部」
@@ -12626,9 +12823,9 @@ effects = ["snow.effect"]
         let d = st.delete_category(ci).unwrap();
         assert!(d.contains("主角"), "{d}");
         assert_eq!(st.cat_filter, 0);
-        assert_eq!(st.categories.len(), 15, "默认 14 个 + 截断名那个「一二三四」");
+        assert_eq!(st.categories.len(), 16, "默认 15 个 + 截断名那个「一二三四」");
         st.delete_category(st.cat_index_by_name("一二三四").unwrap()).unwrap();
-        assert_eq!(st.categories.len(), 14);
+        assert_eq!(st.categories.len(), 15);
         st.cat_filter = 5; // 原本指向「爆炸」（下标 4），删掉下标 1 后应指向「雷电」→ 下标 4
         st.delete_category(1).unwrap();
         assert_eq!(st.cat_filter, 4);

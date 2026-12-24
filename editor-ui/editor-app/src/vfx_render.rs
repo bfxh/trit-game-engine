@@ -3434,11 +3434,35 @@ fn ext_layer_world_pos(ext: &crate::vfx_lib::LibEffect, li: usize, t: f32, pi: u
 }
 
 /// 外部特效绘制：序列帧整套画一张四边形；引擎特效按层画粒子（贴地层放地面透视四边形）。
+/// 第 73 轮 · 实时着色器（GLSL）：把第 `sid` 套着色器铺在特效锚点上，尺寸按世界米 × 当前像素比例。
+/// 只在 pass 1 画一次（在人物上面），视口 / 左栏缩略图 / 裁剪预览都共用。
+fn draw_shader_effect(painter: &Painter, pr: &Proj, p: &VfxParams, sid: u8, t: f32) {
+    let Some(def) = crate::shader_fx::def(sid) else {
+        return;
+    };
+    let (center, af) = pr.pt(0.0, def.anchor_y, 0.0);
+    let r = (def.world * pr.ppm * af).clamp(6.0, 6000.0);
+    let rect = Rect::from_center_size(center, vec2(r * 2.0, r * 2.0));
+    if !rect.intersects(painter.clip_rect()) {
+        return;
+    }
+    if let Some(shape) = crate::shader_fx::shader_shape(painter.ctx(), rect, p, sid, t) {
+        painter.add(shape);
+    }
+}
+
 fn draw_external(painter: &Painter, pr: &Proj, p: &VfxParams, t: f32, pass: usize) {
     let lib = crate::vfx_lib::lib();
     let Some(ext) = lib.effects.get(p.kind.saturating_sub(8)) else {
         return;
     };
+    // 第 73 轮：实时着色器走 GL 回调，不读贴图、不烘变体
+    if let Some(sid) = ext.shader {
+        if pass == 1 {
+            draw_shader_effect(painter, pr, p, sid, t);
+        }
+        return;
+    }
     let gain = (p.brightness / 1.4).clamp(0.15, 2.5) * p.gain_mul.clamp(0.0, 1.0);
     if gain <= 0.001 {
         return;

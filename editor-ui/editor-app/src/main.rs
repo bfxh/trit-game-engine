@@ -14,6 +14,7 @@ mod paint;
 mod persist;
 mod plugins;
 mod scene;
+mod shader_fx;
 mod vfx;
 mod vfx_lib;
 mod vfx_pinyin;
@@ -67,6 +68,8 @@ fn main() -> eframe::Result<()> {
             theme.apply(&cc.egui_ctx);
             // 液态玻璃的「真模糊」GL 回调：把状态挂到 egui 临时数据里（glow 后端生效）
             ui_kit::backdrop::install(&cc.egui_ctx);
+            // 实时着色器特效（GLSL）的 GL 程序缓存 / 回调状态
+            shader_fx::install(&cc.egui_ctx);
             let mut app = EditorApp::new(theme);
             // 第五轮：先还原上次的偏好（ui.toml）与工程（project.toml，开发钩子启动时不恢复），再套 env 钩子
             persist::restore_session(&mut app);
@@ -112,6 +115,23 @@ fn main() -> eframe::Result<()> {
                     app.scene.bottom_tab = 1;
                 }
                 "vfx" => app.workspace = app::Workspace::Vfx,
+                // vfx-shader：直接打开「着色器」分类与第一套实时着色器特效（截图 / 验收用）
+                "vfx-shader" => {
+                    app.workspace = app::Workspace::Vfx;
+                    app.vfx.basic = true;
+                    if let Some(ci) = app
+                        .vfx
+                        .categories
+                        .iter()
+                        .position(|c| vfx::auto_cat(&c.name) == vfx::AutoCat::Shader)
+                    {
+                        app.vfx.cat_filter = ci + 1;
+                    }
+                    if let Some(i) = app.vfx.effects.iter().position(|e| e.source == 7) {
+                        app.vfx.select(i);
+                    }
+                    app.vfx.time = 0.7;
+                }
                 "vfx-advanced" => {
                     app.workspace = app::Workspace::Vfx;
                     app.vfx.basic = false;

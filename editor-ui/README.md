@@ -4451,3 +4451,55 @@ ender.asset / prefab.source / prefab.base / name / transform → 外观资源 / 
 | `editor-app/src/persist.rs` | 默认演示状态断言改为 1 个 `"*"` 整套片段 |
 | `README.md` | 追加 §72（§71 数量口径作废） |
 | `C:\Users\lbx13\Desktop\引擎编辑器.exe` | 同步为 §72 release（见上） |
+
+## 73. 实时着色器特效（GLSL · 25 套）（2026-12-24）
+
+用户追问「着色器特效搞了没」，确认此前 2,512 套全是序列帧 / 贴图 / 粒子，没有真正逐帧计算的着色器。本轮新增独立 GLSL 管线、独立「着色器」分类和 25 套互不重复的程序化特效，视口 / 时间线 / 左栏缩略图全部实时出图。
+
+### ① 25 套 GLSL 着色器（`editor-app/src/shader_fx.rs`）
+
+相位护盾 · 传送门 · 等离子球 · 极光帷幕 · 熔岩地脉 · 霜环爆裂 · 黑洞引力 · 冲击波 · 时空扭曲 · 赛博故障 · 全息投影 · 能量光束 · 星云涌动 · 烈焰漩涡 · 闪电风暴 · 符文法阵 · 粒子星尘 · 神圣光环 · 湮灭裂隙 · 水波折射 · 毒雾领域 · 水晶棱镜 · 脉冲力场 · 火焰喷射 · 日冕爆发。
+
+- 每套都是独立的 `vec4 effect(vec2 p, float t)` GLSL 片段函数体（不是换色 / 换参复制，单测按函数体去重）；公共预置提供 hash / value noise / fbm / 旋转 / SDF / glow / ring / 六边网格。
+- 默认加色混合；熔岩地脉 / 黑洞引力 / 湮灭裂隙三套需要压暗背景黑芯，默认正常混合（`blend_normal`）。
+- 中英文名与现有 2,504 套库内名全局不重复（撞名的三套改为「相位护盾 / 霜环爆裂 / 湮灭裂隙」）。
+- 运行期：`eframe::egui_glow::CallbackFn` + `PaintCallback`，复用液态玻璃同一套 GL 状态保存 / 恢复（viewport / depth / cull / blend / blend func）；第一次绘制时一次编译全部 25 套（`TRIT_SHADER_LOG=1` 可看编译汇总），失败的只记一次 `[shader-fx]` 日志并永久跳过；OpenGL < 3.0 自动跳过实时着色器，不影响编辑器其他功能。
+
+### ② 特效库接入
+
+- `LibEffect` 新增 `shader: Option<u8>`；`Library::build()` 末尾追加 25 套（`source = 7`、不占贴图 / sheets.bin、`library.json` 4.73 MB 不变），外部 2,529 套 / UI 总数 2,537 套。
+- `AutoCat::Shader`：默认分类新增自动分类「着色器」（默认 15 个，自定义分类上限 16 → 24）；老用户的 `categories.toml` 读盘时自动在末尾补「着色器」，不覆盖自定义分类。
+- 左栏第三页签「画风」组下新增小标题「实时着色器」，卡片左上角带「GLSL 实时」徽标，来源标签「着色器」；搜索 `glsl` / `shader` / `着色器` / `实时` / `程序` 均可命中。
+- 状态栏统计加「着色器 25」；`EDITOR_VIEW=vfx-shader` 启动钩子直接打开着色器分类 + 第一套「相位护盾」（验收 / 截图用）。
+
+### ③ 渲染与可调参数
+
+- `vfx_render.rs` 新增 `draw_shader_effect`：按锚点高度 / 世界半径 × 当前投影像素比例算矩形，只在 pass 1（人物之上）提交 GL 回调；视口、左栏缩略图、裁剪预览、导出（整窗截图）全部共用同一套程序，放大不糊。
+- 复用全部既有参数：主色 / 饱和度 / 色相 / 冷暖、位置 (ox, oz) / 缩放 / 旋转、片段速度 / 时长 / 淡入淡出 / 关键帧、内容拆分 UV 裁切（`u_crop`）、混合模式（加色 / 滤色 / 正常）。
+- 右栏「基本」页对着色器专属新增「着色器」卡：**强度**（`brightness`，默认 1.40，0.2–3 最自然可推到 8）、**细节**（`noise`，控制 fbm 倍频密度，默认 55%）、**扭曲**（`turbulence`，控制边缘与纹理摆动，默认 45%）；默认色取各套程序主色（不再走外部贴图的白色不染色）。
+
+### ④ 验收
+
+- `cargo check -p editor-app --tests --offline`：**0 warning**。
+- `cargo test -p editor-app --offline`：**148 passed / 0 failed / 1 ignored**（0.31 s），新增 `s73_shader_category_defaults_and_migration`。
+- `cargo build -p editor-app --release --offline`：成功（39.45 s），0 warning。
+- 运行期编译实测（`TRIT_SHADER_LOG=1`，桌面 GL）：`[shader-fx] 全部编译完成：成功 25 套，失败 0 套`（期间修掉传送门 `a` 变量重名、星尘 vec2 初始化两处 GLSL 编译错误）。
+- 真键鼠实拍（1440×900，`scripts/shot-editor.ps1` + release）：
+  - `D:\tmp\s73-shield.png`：默认相位护盾，六边护盾在人物身上实时绘制，左栏 25 套全部带「GLSL 实时」徽标，右栏「着色器」卡摘要「强度 1.40 · 细节 55% · 扭曲 45%」。
+  - `D:\tmp\s73-portal2.png`：点开「传送门」，紫色漩涡光环 + 烟雾盘实时渲染，右栏着色器卡展开三项可拖参数，FPS 60。
+  - `D:\tmp\s73-solar.png`：「日冕爆发」放射光冕铺满人物周围；`D:\tmp\s73-lava.png`：「熔岩地脉」正常混合压暗背景、黑壳 + 发光熔岩裂纹。
+  - 滚到列表底部截图（`D:\tmp\s73-scroll.png`）：极光帷幕 / 毒雾领域 / 水晶棱镜 / 水波折射 / 湮灭裂隙 / 火焰喷射 / 烈焰漩涡 / 熔岩地脉 缩略图各自实时成图，不是静态占位。
+- 桌面 exe 已更新：**176,810,371 字节，SHA-256 `90FFDB5DD474760877F8AB7D50B969CE9E6C8CF675E4D08CDA49A0E2D5643E4C`**。
+
+### ⑤ 改动文件
+
+| 文件 | 改动 |
+|---|---|
+| `editor-app/src/shader_fx.rs` | 新建：25 套 GLSL + 公共 prelude + wrapper + glow 运行期（按需 / 首次全量编译、失败跳过、GL 状态保存恢复） |
+| `editor-app/src/main.rs` | `mod shader_fx`、`shader_fx::install`、`vfx-shader` 启动钩子 |
+| `editor-app/src/vfx_lib.rs` | `LibEffect.shader`、追加 25 套、测试断言更新 |
+| `editor-app/src/vfx.rs` | `AutoCat::Shader`、默认分类 / 旧分类迁移 / 上限 24、默认参数、来源标签 / 搜索词 / 状态栏、画风分组小标题、GLSL 徽标、右栏着色器参数卡、`s73` 单测 |
+| `editor-app/src/vfx_render.rs` | `draw_shader_effect` + `draw_external` 着色器分支 |
+| `editor-app/src/persist.rs` | `sec_open` 测试 12 → 13 |
+| `editor-app/src/shader_fx.rs` / `README.md` | 着色器文档 / 本节 |
+| `C:\Users\lbx13\Desktop\引擎编辑器.exe` | 同步为 §73 release（见上） |

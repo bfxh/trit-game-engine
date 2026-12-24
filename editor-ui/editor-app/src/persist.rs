@@ -1080,7 +1080,7 @@ mod tests {
         // 第 59 轮：基本/高级页、右栏 12 块折叠状态都随 ui.toml 落盘（左栏固定缩略图网格，已无列表模式）。
         let mut a = crate::app::EditorApp::new(ui_kit::theme::Theme::load());
         a.vfx.basic = false;
-        let mut sec = [false; 12];
+        let mut sec = [false; 13];
         sec[2] = true;
         sec[8] = false;
         a.vfx.sec_open = sec;
