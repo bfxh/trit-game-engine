@@ -1,12 +1,14 @@
 mod anim_project;
 mod anim_ui;
 mod app;
+mod backend;
 mod builder;
 mod cmd;
 mod command;
 mod diag;
 mod dialog;
 mod game;
+mod insp_pages;
 mod kernel_scene;
 mod render3d;
 mod thumbs;
@@ -51,6 +53,10 @@ fn win_size() -> [f32; 2] {
 }
 
 fn main() -> eframe::Result<()> {
+    // v0.78.0：无窗口后端 CLI —— `引擎编辑器.exe --backend <子命令>` 不进 egui、不开工程文件就能跑
+    if let Some(code) = backend::maybe_run() {
+        std::process::exit(code);
+    }
     let t_boot = std::time::Instant::now();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

@@ -9090,12 +9090,14 @@ impl EditorApp {
         let mut dur_edit: Option<f32> = None;
         let mut off_edit: Option<f32> = None;
         let snap_before = self.vfx.snapshot();
-        egui::SidePanel::right("vfx_inspector")
+        let (wmin, wdef, wmax) = crate::insp_pages::right_panel_widths(ctx);
+        egui::SidePanel::right("vfx_inspector_v78b")
             .resizable(true)
-            .default_width(308.0)
-            .width_range(280.0..=440.0)
+            .default_width(wdef)
+            .width_range(wmin..=wmax)
             .frame(Frame::NONE)
             .show(ctx, |ui| {
+                ui.set_min_width(ui.available_width()); // 撑满面板宽度，否则 egui 会把记忆宽度塌到 min
                 let full = ui.max_rect();
                 w::paint_panel_bg(ui, theme);
                 ui.painter().vline(
@@ -9103,6 +9105,19 @@ impl EditorApp {
                     full.y_range(),
                     Stroke::new(1.0_f32, theme.colors.line),
                 );
+                // v0.78.0：Blender 风格右栏 —— 左侧图标页签竖栏 + 底部「＋」自定义页
+                ui_kit::inspector::follow_selection(&mut self.inspector, 1, self.vfx.selected);
+                let tabs = crate::insp_pages::VFX_TABS;
+                ui_kit::inspector::rail(ui, theme, &mut self.inspector, 1, &tabs, full);
+                let crect = ui_kit::inspector::content_rect(full);
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(crect)
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                let ui = &mut child;
+                match crate::insp_pages::page_of(&self.inspector, 1, tabs.len()) {
+                    ui_kit::inspector::Page::Builtin(0) => {
                 let vfx = &mut self.vfx;
                 // 选中片段变化：把它的参数载入滑块（只载一次，之后滑块改动写回片段）
                 if vfx.selected_clip != vfx.loaded_clip {
@@ -9122,7 +9137,7 @@ impl EditorApp {
                 let c = Color32::from_rgb(eff_color[0], eff_color[1], eff_color[2]);
 
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.add_space(12.0);
                     if let Some(clip) = &sel_clip {
                         ui.label(
@@ -9165,7 +9180,7 @@ impl EditorApp {
                     }
                 });
                 if let Some(clip) = &sel_clip {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.add_space(12.0);
                         let sp = VfxClip::clamp_speed(clip.speed);
                         let head = if (sp - 1.0).abs() > 1e-4 {
@@ -9199,7 +9214,7 @@ impl EditorApp {
                         (f32::INFINITY, f32::NEG_INFINITY),
                         |(lo, hi), c| (lo.min(c.start), hi.max(c.end())),
                     );
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.add_space(12.0);
                         ui.label(
                             RichText::new(format!("已选 {} 段 · 总长 {:.2} s", sel_n, total_dur))
@@ -9219,7 +9234,7 @@ impl EditorApp {
                     });
                 }
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.add_space(12.0);
                     if w::chip(ui, theme, "基本", vfx.basic)
                         .on_hover_text("常用：颜色 / 位置与大小 / 循环区间 / 地面动效（选中图层时含时长 / 淡入淡出 / 速度 / 关键帧）")
@@ -10534,6 +10549,13 @@ impl EditorApp {
                         });
                     });
                 vfx.sec_open = sec;
+                    }
+                    ui_kit::inspector::Page::Builtin(1) => self.rules_page(ui, theme),
+                    ui_kit::inspector::Page::Builtin(_) => self.libraries_page(ui, theme),
+                    ui_kit::inspector::Page::Custom(ci) => {
+                        ui_kit::inspector::custom_page(ui, theme, &mut self.inspector, 1, ci);
+                    }
+                }
             });
         if snap_before != self.vfx.snapshot() {
             self.vfx.write_sliders_to_clips();

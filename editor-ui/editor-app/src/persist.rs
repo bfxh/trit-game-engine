@@ -137,6 +137,7 @@ pub fn snapshot(app: &EditorApp) -> ProjectDoc {
         scene: scene_doc(&app.scene),
         vfx: vfx_doc(&app.vfx),
         anim: AnimDoc::from_state(&app.anim),
+        rules: app.rules.clone(),
     }
 }
 
@@ -147,6 +148,9 @@ pub fn project_sig(app: &EditorApp) -> String {
 
 /// 把工程文档盖到 app 上：先重置成内置骨架（实体名 / 通道名 / 默认值），再逐项覆盖。
 pub fn apply(app: &mut EditorApp, doc: &ProjectDoc) {
+    // ── v0.78.0 引擎壳约束（老工程缺 [rules] → 默认：游戏前后端分离 + 禁止上帝对象）
+    app.rules = doc.rules.clone();
+    app.rules.sanitize();
     // ── 场景
     let mut s = SceneState::new();
     let sd = &doc.scene;
@@ -727,6 +731,8 @@ pub struct UiSettings {
     pub anim_cam_dist: f32,
     /// 上次打开 / 另存为的工程文件（绝对路径；空 = 数据目录里的默认 project.toml）
     pub last_project: String,
+    /// v0.78.0：Blender 风格右栏页签状态 + 底部自定义页（随 ui.toml 落盘）。
+    pub inspector: ui_kit::inspector::InspectorState,
 }
 
 impl Default for UiSettings {
@@ -763,6 +769,7 @@ impl Default for UiSettings {
             anim_cam_pitch: crate::anim::CAM_DEFAULT.pitch,
             anim_cam_dist: crate::anim::CAM_DEFAULT.dist,
             last_project: String::new(),
+            inspector: ui_kit::inspector::InspectorState::default(),
         }
     }
 }
@@ -805,6 +812,7 @@ impl UiSettings {
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
+            inspector: app.inspector.clone(),
         }
     }
 
@@ -848,6 +856,8 @@ impl UiSettings {
         app.anim.cam.pitch = self.anim_cam_pitch;
         app.anim.cam.dist = self.anim_cam_dist;
         app.anim.cam.clamp(); // 非有限值 / 越界在这里兜底回默认
+        app.inspector = self.inspector.clone();
+        app.inspector.last_sel = [usize::MAX; 3];
 
         let last = self.last_project.trim();
         app.project_file = if last.is_empty() {

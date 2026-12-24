@@ -4694,3 +4694,52 @@ ender.asset / prefab.source / prefab.base / name / transform → 外观资源 / 
 - image features 扩为 `png / jpeg / webp / gif / bmp / tga`；右键菜单「换贴图（PNG / JPG / GIF / 序列帧）…」，`guess_format` 校验。
 - `TexSheetCfg { cols, rows, fps, frames }` 随 `VfxClipDoc.tex_sheet` 落盘；右栏「组件贴图」序列帧列×行 + fps + chip「1×1 / 2×2 / 4×4 / 8×8」（默认 12 fps）；渲染行优先切格，0 fps 停第 0 帧；GIF 多帧按帧延时循环（最多 120 帧），静态图最长边 2048 缩小。
 - 单测 `s79_tex_formats_sheet_persist_undo_and_reset`、`s79_sheet_frame_uv_and_gif_timing`；真机 4×4@12fps 序列帧、GIF、JPG 保存重启回读（`shots/s79-02…06-*.png`）。
+
+## §81 v0.78.0：引擎壳约束 · Blender 风格右栏 · 拖入素材库 · 前后端分离
+
+### ① 引擎壳规则（`editor-core/src/shell.rs`）
+
+- `ENGINE_FORCES_FRONT_BACK_SPLIT = true`：引擎壳自身强制前后端分离；游戏工程默认也前后端分离（`GameRules.front_back_split` 可关）。
+- `GameRules { front_back_split, forbid_god_objects, max_entity_components: 12, max_script_fields: 16, lazy_modules }` 写进 `project.toml`（`[rules]`，serde default，老工程自动补默认）；`sanitize()` 把上限夹到 1–64 / 1–64；`check_entity(名字, 组件数, 脚本字段数)` 返回违规说明（组件超限 = 上帝对象、字段超限 = 上帝脚本）。
+- `ModuleLoad::{Eager, Lazy}` + `MODULES` 清单：shell(Eager/后端)、scene / vfx / anim / ui / game / assets(Lazy/按需加载)，标明每块在前端还是后端，不要求一次全载。
+
+### ② 外部素材库（`editor-core/src/assetlib.rs`）
+
+- 拖文件夹 / 文件进窗口即登记（`handle_dropped_files`，全屏遮罩提示「松手登记 N 个素材库」），写入 `libraries.toml`；路径归一化去重（Windows 忽略大小写）。
+- 扫描递归，跳过 `.git / node_modules / target / __pycache__ / .` 开头；上限 400 条 / 5 万访问，`truncated` 标记；按扩展名分 7 类：贴图（png/jpg/webp/gif/bmp/tga/svg/exr/hdr/tif）、模型（glb/gltf/obj/fbx/dae/stl/ply/usd/usdz）、特效（effect/vfx/tscn/dfs/dfe/niagara/upage）、音频（wav/mp3/ogg/flac/aiff）、着色器（glsl/frag/vert/shader/wgsl/hlsl/fx）、Blender（blend）、其他。
+- 右栏「素材库」页：卡片展示文件数 / 体积 / 分类摘要 / 路径 / 前 28 条 chip（`.blend` 标注「Blender 工程 · 导出 GLB 后拖进场景」）/ 移除登记；场景资源页显示一行外部素材库摘要。
+
+### ③ Blender Properties 风格右栏（`ui-kit/src/inspector.rs` + `editor-app/src/insp_pages.rs`）
+
+- 左侧 34px 图标竖栏：场景 3 页（物体属性 Cube / 约束 Shield / 素材库 Folder）、特效 3 页（特效属性 Spark / 约束 / 素材库）+ 底部「＋」新建自定义页；右键自定义页删除。
+- 顶部标题 + 副标题 + 图钉（钉住后切换选中不跳回第 1 页；未钉住换选中自动回到属性页；启动恢复时只记录选中不重置页签）；自定义页为「键 = 值」列表，可增删属性 / 删除整页。
+- 场景属性页：搜索框过滤组件（关键词命中属性名 / 组件名，无命中给空状态提示）+「只显示已改 / 高级参数」换行复选框。
+- 状态 `InspectorState` 随 `ui.toml` 持久化（`[inspector]`）。
+
+### ④ 前后端分离：无窗口后端 CLI（`editor-app/src/backend.rs`）
+
+- `引擎编辑器.exe --backend <子命令>`（不建窗口）：`help` / `version` / `stats`（按需加载特效库，打印特效与贴图数）/ `rules` / `modules` / `search <词>` / `import <路径…>`（扫描并登记到 `libraries.toml`）/ `libs` / `check <名字> <组件数> <字段数>`（违规退出码 1，未知命令 2）。
+
+### ⑤ UI 溢出约束
+
+- 右键菜单：`menu_w = min(244, 屏宽-16)`，最大高度夹在窗口内；条目列表包 `ScrollArea` 可滚动；超长标签用 `elide_text` 按可用宽度截断补「…」；屏幕太小自动上移。
+- 右栏宽度 `right_panel_widths`: 最小 340、默认 390、最大 `(屏宽 × 0.38).clamp(300, 440)`（1440 宽时默认 390 = 356 内容区 + 34 竖栏）；面板内容开头 `ui.set_min_width(ui.available_width())` 撑满，修掉 egui 把记忆宽度塌到最小值（之前默认 364 实际只显示 320/340 的原因）；面板 ID 升到 `scene_inspector_v78b` / `vfx_inspector_v78b` 以丢弃旧记忆宽度。
+- 场景 / 特效右栏标题行、多选摘要、chip 行改为 `horizontal_wrapped` 自动换行；场景属性复选框行同样可换行；右栏内容区由 `content_rect` 扣掉竖栏宽度，不越过图标栏。
+
+### ⑥ 测试 / 版本
+
+- `cargo test -p editor-core -p ui-kit -p editor-app --offline`：editor-core 44 passed、ui-kit 3 passed、editor-app 160 passed / 0 failed / 1 ignored；`cargo check -p editor-app --tests --offline` 0 warning。
+- 新增单测：`shell::s81_*` ×4、`assetlib::s81_*` ×4、`inspector::s81_*` ×3、`insp_pages::s81_*` ×3（页面映射 / 右栏宽度夹紧 / 规则默认）、`cmd::s81_elide_text_*` ×1、`backend::s81_*` ×1。版本 `0.78.0`（顶栏 `00.078.0`）。
+
+### ⑧ 实拍验证（`shots/s81-*.png`，1440×900，隔离 `EDITOR_DATA_DIR`）
+
+- `s81-04-scene-wide.png`：真实内核场景右栏加宽后属性页（34px 竖栏 + 图钉 + 名称 + Transform / 组件卡，「加」按钮与「删除实体」不再贴边）。
+- `s81-05-scene-wide-rules.png` / `s81-05-scene-wide-libs.png`：约束页（引擎壳锁定 / 游戏工程约束 / 当前场景自检）与素材库页（外部素材库卡片、3 文件 chip、移除登记）。
+- `s81-06-scene-custom-tab.png`：点竖栏底部「＋」新建「自定义 1」页（页名、添加属性、删除此页、说明自动换行）。
+- `s81-07-vfx-rail.png`：特效工作区右栏（竖栏 特效属性 / 约束 / 素材库 / ＋，颜色卡与高级区完整显示）。
+
+### ⑦ 边界
+
+- 地图生成软件：本轮只提供自定义页 + 可扩展右栏（可建「地图生成」页放 seed / 尺寸等键值），未内置专门地图生成器。
+- Blender 兼容：右栏布局风格（仿 Blender 最新 Properties 编辑器）、拖入文件夹素材库、`.blend` 识别与提示；不解析 `.blend` 内部数据（需在 Blender 导出 GLB）。
+- 内核按需加载：`MODULES` 清单 + `--backend` 按需加载已落地；GUI 里的 VFX 大库仍未拆成延迟加载（懒加载保留在后续轮次）。

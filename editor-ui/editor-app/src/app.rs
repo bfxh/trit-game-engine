@@ -127,6 +127,12 @@ pub struct EditorApp {
     pub build: Option<crate::builder::BuildLog>,
     /// 编辑器插件：`assets/plugins/<id>/plugin.toml` 扫描结果 + 启用状态 + 插件管理器浮层状态。
     pub plugins: crate::plugins::PluginRegistry,
+    /// v0.78.0：引擎壳对游戏工程的约束（前后端分离 / 禁止上帝对象 / 内核按需），随 project.toml 落盘。
+    pub rules: editor_core::shell::GameRules,
+    /// v0.78.0：Blender 风格右栏页签状态（内置页 + 底部自定义页），随 ui.toml 落盘。
+    pub inspector: ui_kit::inspector::InspectorState,
+    /// v0.78.0：拖进窗口登记的外部素材库（扫描缓存；登记表在数据目录 libraries.toml）。
+    pub asset_libs: Vec<editor_core::assetlib::AssetLibrary>,
 }
 
 /// 50-app 工程根目录：内核会话的资源目录上一级；拿不到就退回编译期 `CARGO_MANIFEST_DIR/../..`。
@@ -196,7 +202,11 @@ impl EditorApp {
             anim_proj_clip: None,
             build: None,
             plugins: crate::plugins::PluginRegistry::at(&plugins_dir),
+            rules: editor_core::shell::GameRules::default(),
+            inspector: ui_kit::inspector::InspectorState::default(),
+            asset_libs: Vec::new(),
         };
+        app.reload_asset_libs();
         app.sync_plugin_comps();
         // 工程动画资产 → trit-anim 内核剪辑 → 挂进动画工作区动作库（「工程 · 主角移动/弹跳」）
         app.anim_proj = crate::anim_project::AnimProject::load_default().ok();
@@ -1034,6 +1044,9 @@ impl eframe::App for EditorApp {
         // 键盘：全局快捷键 + 弹层让路，全部在 cmd::handle_keys 里收口
         cmd::handle_keys(self, ctx);
 
+        // v0.78.0：窗口级拖放 —— 把文件夹 / 文件拖进来 → 登记为外部素材库（原位引用）
+        self.handle_dropped_files(ctx);
+
         // A1：后台 shell 插件命令的流式输出（逐帧收行 / 收尾 toast / 运行中预约重绘）
         crate::plugins::poll(self, ctx);
 
@@ -1141,6 +1154,8 @@ impl eframe::App for EditorApp {
         }
 
         diag::show_drawer(self, ctx, &theme);
+        // 拖着文件悬在窗口上时的「松手登记素材库」提示层
+        self.draw_drop_overlay(ctx);
         cmd::show_ctx(self, ctx, &theme);
         cmd::show_help(self, ctx, &theme);
         self.show_settings(ctx, &theme);

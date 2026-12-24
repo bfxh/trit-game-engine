@@ -12,9 +12,11 @@
 //! UI 层（`editor-app`）只负责把 `SceneState / VfxState / AnimState` 和这里的文档互相倒。
 
 pub mod anim;
+pub mod assetlib;
 pub mod gltf;
 pub mod project;
 pub mod rig3d;
+pub mod shell;
 pub mod skeleton;
 
 pub use project::*;

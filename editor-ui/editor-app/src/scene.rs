@@ -323,7 +323,13 @@ impl EditorApp {
                 self.scene_bottom_panel(ctx, theme, t);
             }
             if let Some(k) = self.kernel.as_mut() {
-                k.ui(ctx, theme, zen);
+                // 拆分借用：内核场景右栏要用页签状态 / 约束规则 / 素材库，不把整个 App 借进去
+                let mut shell = crate::insp_pages::ShellCtx {
+                    inspector: &mut self.inspector,
+                    rules: &mut self.rules,
+                    asset_libs: &mut self.asset_libs,
+                };
+                k.ui(ctx, theme, zen, &mut shell);
             }
             if t > 0.001 && t < 0.999 {
                 ctx.request_repaint();
@@ -788,13 +794,65 @@ impl EditorApp {
                                         }
                                     });
                                     if let Some(pe) = &k.prefab_error {
-                                        ui.horizontal(|ui| {
+                                        ui.horizontal_wrapped(|ui| {
                                             ui.add_space(12.0);
                                             ui.label(
                                                 RichText::new(format!("[预制体读取失败] {}", pe))
                                                     .size(11.0)
                                                     .color(theme.colors.err),
                                             );
+                                        });
+                                    }
+                                    // v0.78.0：外部素材库（拖进窗口登记的文件夹 / 素材包）—— 一行摘要，点右栏 📁 页管理
+                                    if !self.asset_libs.is_empty() {
+                                        ui.add_space(6.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.add_space(12.0);
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "外部素材库 {} 个（右栏 📁 管理 · 拖文件夹/文件进窗口登记）",
+                                                    self.asset_libs.len()
+                                                ))
+                                                .size(11.0)
+                                                .color(theme.colors.text_3),
+                                            );
+                                            for lib in &self.asset_libs {
+                                                let meta = if lib.error.is_empty() {
+                                                    format!(
+                                                        "{} · {} 文件 · {:.1} MB",
+                                                        lib.name,
+                                                        lib.total_files,
+                                                        lib.total_bytes as f32 / (1024.0 * 1024.0)
+                                                    )
+                                                } else {
+                                                    format!("{} · 路径失效", lib.name)
+                                                };
+                                                ui.label(
+                                                    RichText::new(meta)
+                                                        .size(11.0)
+                                                        .monospace()
+                                                        .color(if lib.error.is_empty() {
+                                                            theme.colors.text_2
+                                                        } else {
+                                                            theme.colors.warn
+                                                        }),
+                                                )
+                                                .on_hover_text(format!(
+                                                    "{}\n{}",
+                                                    lib.path,
+                                                    if lib.error.is_empty() {
+                                                        lib.summary()
+                                                    } else {
+                                                        lib.error.clone()
+                                                    }
+                                                ));
+                                            }
+                                        });
+                                    } else {
+                                        ui.add_space(6.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.add_space(12.0);
+                                            crate::insp_pages::libraries_hint(ui, theme);
                                         });
                                     }
                                     if let Some(d) = &k.res_drag {
@@ -1237,12 +1295,14 @@ impl EditorApp {
     // ── 右：检视器 ──────────────────────────────────────────────
     fn scene_right_panel(&mut self, ctx: &egui::Context, theme: &Theme) {
         let mut pending: Option<String> = None;
-        egui::SidePanel::right("scene_inspector")
+        let (wmin, wdef, wmax) = crate::insp_pages::right_panel_widths(ctx);
+        egui::SidePanel::right("scene_inspector_v78b")
             .resizable(true)
-            .default_width(320.0)
-            .width_range(280.0..=440.0)
+            .default_width(wdef)
+            .width_range(wmin..=wmax)
             .frame(Frame::NONE)
             .show(ctx, |ui| {
+                ui.set_min_width(ui.available_width()); // 撑满面板宽度，否则 egui 会把记忆宽度塌到 min
                 let full = ui.max_rect();
                 w::paint_panel_bg(ui, theme);
                 ui.painter().vline(
@@ -1250,46 +1310,50 @@ impl EditorApp {
                     full.y_range(),
                     Stroke::new(1.0_f32, theme.colors.line),
                 );
-                let scene = &mut self.scene;
-
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(12.0);
-                    let name = scene.entities[scene.selected].name;
-                    ui.label(
-                        RichText::new(name)
-                            .size(13.0)
-                            .strong()
-                            .color(theme.colors.text_1),
-                    );
-                    ui.label(
-                        RichText::new(format!("实体 #{:02}", scene.selected))
-                            .size(11.0)
-                            .color(theme.colors.text_3),
-                    );
-                });
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(12.0);
-                    ui.scope(|ui| {
-                        ui.set_width((ui.available_width() - 12.0).max(60.0));
-                        w::search_edit(ui, theme, &mut scene.insp_search, "搜索属性…");
-                    });
-                });
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(12.0);
-                    ui.checkbox(
-                        &mut scene.modified_only,
-                        RichText::new("只显示已改").size(11.0).color(theme.colors.text_2),
-                    );
-                    ui.checkbox(
-                        &mut scene.advanced,
-                        RichText::new("高级参数").size(11.0).color(theme.colors.text_2),
-                    );
-                });
-                ui.add_space(2.0);
-
+                // v0.78.0：Blender 风格右栏 —— 左侧图标页签竖栏 + 底部「＋」自定义页
+                ui_kit::inspector::follow_selection(&mut self.inspector, 0, self.scene.selected);
+                let tabs = crate::insp_pages::SCENE_TABS;
+                ui_kit::inspector::rail(ui, theme, &mut self.inspector, 0, &tabs, full);
+                let crect = ui_kit::inspector::content_rect(full);
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(crect)
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                let ui = &mut child;
+                match crate::insp_pages::page_of(&self.inspector, 0, tabs.len()) {
+                    ui_kit::inspector::Page::Builtin(0) => {
+                        let scene = &mut self.scene;
+                        let name = scene.entities[scene.selected].name;
+                        let sub = format!("实体 #{:02} · 游戏对象", scene.selected);
+                        let mut pin = self.inspector.pinned;
+                        ui_kit::inspector::header(ui, theme, name, &sub, &mut pin);
+                        self.inspector.pinned = pin;
+                        ui.horizontal(|ui| {
+                            ui.add_space(10.0);
+                            ui.scope(|ui| {
+                                ui.set_width((ui.available_width() - 10.0).max(60.0));
+                                w::search_edit(ui, theme, &mut scene.insp_search, "搜索属性…");
+                            });
+                        });
+                        ui.add_space(2.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add_space(10.0);
+                            ui.checkbox(
+                                &mut scene.modified_only,
+                                RichText::new("只显示已改").size(11.0).color(theme.colors.text_2),
+                            );
+                            ui.checkbox(
+                                &mut scene.advanced,
+                                RichText::new("高级参数").size(11.0).color(theme.colors.text_2),
+                            );
+                        });
+                        ui.add_space(2.0);
+                        let q = scene.insp_search.trim().to_lowercase();
+                        let hit = |terms: &[&str]| {
+                            q.is_empty()
+                                || terms.iter().any(|t| t.to_lowercase().contains(q.as_str()))
+                        };
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -1298,119 +1362,158 @@ impl EditorApp {
                             ui.vertical(|ui| {
                                 ui.set_width((ui.available_width() - 12.0).max(100.0));
 
-                                let mut en = true;
-                                w::component_card(ui, theme, "Transform", &mut en, |ui| {
-                                    w::vec3_row(ui, theme, "位置", &mut scene.pos);
-                                    w::vec3_row(ui, theme, "旋转", &mut scene.rot);
-                                    w::vec3_row(ui, theme, "缩放", &mut scene.scale);
-                                });
+                                let mut shown = 0usize;
+                                if hit(&["transform", "位置", "旋转", "缩放", "变换"]) {
+                                    shown += 1;
+                                    let mut en = true;
+                                    w::component_card(ui, theme, "Transform", &mut en, |ui| {
+                                        w::vec3_row(ui, theme, "位置", &mut scene.pos);
+                                        w::vec3_row(ui, theme, "旋转", &mut scene.rot);
+                                        w::vec3_row(ui, theme, "缩放", &mut scene.scale);
+                                    });
+                                }
 
                                 let kind = scene.entities[scene.selected].kind;
                                 match kind {
                                     EntityKind::Player => {
-                                        let mut en = true;
-                                        w::component_card(ui, theme, "玩家控制器", &mut en, |ui| {
-                                            ui.horizontal(|ui| {
-                                                w::prop_label(ui, theme, "移动速度", 64.0);
-                                                w::drag_value(ui, &mut scene.speed, 0.05, 64.0);
-                                                ui.label(w::dim(theme, "m/s"));
+                                        if hit(&["玩家", "控制器", "速度", "跳跃"]) {
+                                            shown += 1;
+                                            let mut en = true;
+                                            w::component_card(ui, theme, "玩家控制器", &mut en, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    w::prop_label(ui, theme, "移动速度", 64.0);
+                                                    w::drag_value(ui, &mut scene.speed, 0.05, 64.0);
+                                                    ui.label(w::dim(theme, "m/s"));
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    w::prop_label(ui, theme, "跳跃力度", 64.0);
+                                                    w::drag_value(ui, &mut scene.jump, 0.05, 64.0);
+                                                    ui.label(w::dim(theme, "m/s"));
+                                                });
                                             });
-                                            ui.horizontal(|ui| {
-                                                w::prop_label(ui, theme, "跳跃力度", 64.0);
-                                                w::drag_value(ui, &mut scene.jump, 0.05, 64.0);
-                                                ui.label(w::dim(theme, "m/s"));
+                                        }
+                                        if hit(&["网格", "渲染", "player"]) {
+                                            shown += 1;
+                                            let mut en2 = true;
+                                            w::component_card(ui, theme, "网格渲染器", &mut en2, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    w::prop_label(ui, theme, "网格", 64.0);
+                                                    ui.label(w::body_small(theme, "player_capsule.glb"));
+                                                });
                                             });
-                                        });
-                                        let mut en2 = true;
-                                        w::component_card(ui, theme, "网格渲染器", &mut en2, |ui| {
-                                            ui.horizontal(|ui| {
-                                                w::prop_label(ui, theme, "网格", 64.0);
-                                                ui.label(w::body_small(theme, "player_capsule.glb"));
-                                            });
-                                        });
+                                        }
                                     }
                                     EntityKind::Camera => {
-                                        let mut en = true;
-                                        w::component_card(ui, theme, "摄像机", &mut en, |ui| {
-                                            ui.horizontal(|ui| {
-                                                w::prop_label(ui, theme, "视野 FOV", 64.0);
-                                                w::drag_value(ui, &mut scene.fov, 0.2, 64.0);
-                                                ui.label(w::dim(theme, "°"));
+                                        if hit(&["摄像机", "视野", "fov", "镜头"]) {
+                                            shown += 1;
+                                            let mut en = true;
+                                            w::component_card(ui, theme, "摄像机", &mut en, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    w::prop_label(ui, theme, "视野 FOV", 64.0);
+                                                    w::drag_value(ui, &mut scene.fov, 0.2, 64.0);
+                                                    ui.label(w::dim(theme, "°"));
+                                                });
+                                                ui.checkbox(
+                                                    &mut scene.main_cam,
+                                                    RichText::new("主摄像机").size(12.0).color(theme.colors.text_2),
+                                                );
                                             });
-                                            ui.checkbox(
-                                                &mut scene.main_cam,
-                                                RichText::new("主摄像机").size(12.0).color(theme.colors.text_2),
-                                            );
-                                        });
+                                        }
                                     }
                                     EntityKind::Effect => {
-                                        let mut en = true;
-                                        w::component_card(ui, theme, "特效实例", &mut en, |ui| {
-                                            ui.horizontal(|ui| {
-                                                w::prop_label(ui, theme, "资源", 64.0);
-                                                ui.label(w::body_small(theme, "fire.effect"));
+                                        if hit(&["特效", "资源", "循环"]) {
+                                            shown += 1;
+                                            let mut en = true;
+                                            w::component_card(ui, theme, "特效实例", &mut en, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    w::prop_label(ui, theme, "资源", 64.0);
+                                                    ui.label(w::body_small(theme, "fire.effect"));
+                                                });
+                                                ui.checkbox(
+                                                    &mut scene.fx_loop,
+                                                    RichText::new("循环播放").size(12.0).color(theme.colors.text_2),
+                                                );
                                             });
-                                            ui.checkbox(
-                                                &mut scene.fx_loop,
-                                                RichText::new("循环播放").size(12.0).color(theme.colors.text_2),
-                                            );
-                                        });
+                                        }
                                     }
                                     EntityKind::Light => {
-                                        let mut en = true;
-                                        w::component_card(ui, theme, "灯光", &mut en, |ui| {
-                                            ui.horizontal(|ui| {
-                                                w::prop_label(ui, theme, "强度", 64.0);
-                                                w::drag_value(ui, &mut scene.light_intensity, 0.05, 64.0);
+                                        if hit(&["灯光", "强度", "颜色", "光"]) {
+                                            shown += 1;
+                                            let mut en = true;
+                                            w::component_card(ui, theme, "灯光", &mut en, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    w::prop_label(ui, theme, "强度", 64.0);
+                                                    w::drag_value(ui, &mut scene.light_intensity, 0.05, 64.0);
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    w::prop_label(ui, theme, "颜色", 64.0);
+                                                    ui.label(w::body_small(theme, "暖白  #FFE2B8"));
+                                                });
                                             });
-                                            ui.horizontal(|ui| {
-                                                w::prop_label(ui, theme, "颜色", 64.0);
-                                                ui.label(w::body_small(theme, "暖白  #FFE2B8"));
-                                            });
-                                        });
+                                        }
                                     }
                                     EntityKind::Enemy => {
-                                        let mut en = true;
-                                        w::component_card(ui, theme, "敌人", &mut en, |ui| {
-                                            ui.horizontal(|ui| {
-                                                w::prop_label(ui, theme, "生命值", 64.0);
-                                                w::drag_value(ui, &mut scene.hp, 0.5, 64.0);
+                                        if hit(&["敌人", "生命", "hp"]) {
+                                            shown += 1;
+                                            let mut en = true;
+                                            w::component_card(ui, theme, "敌人", &mut en, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    w::prop_label(ui, theme, "生命值", 64.0);
+                                                    w::drag_value(ui, &mut scene.hp, 0.5, 64.0);
+                                                });
                                             });
-                                        });
+                                        }
                                     }
                                     EntityKind::Ground => {
-                                        let mut en = true;
-                                        w::component_card(ui, theme, "网格渲染器", &mut en, |ui| {
-                                            ui.horizontal(|ui| {
-                                                w::prop_label(ui, theme, "材质", 64.0);
-                                                ui.label(w::body_small(theme, "ground_grass"));
+                                        if hit(&["网格", "渲染", "材质", "地面"]) {
+                                            shown += 1;
+                                            let mut en = true;
+                                            w::component_card(ui, theme, "网格渲染器", &mut en, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    w::prop_label(ui, theme, "材质", 64.0);
+                                                    ui.label(w::body_small(theme, "ground_grass"));
+                                                });
                                             });
-                                        });
+                                        }
                                     }
                                     EntityKind::Weapon => {
-                                        let mut en = true;
-                                        w::component_card(ui, theme, "网格渲染器", &mut en, |ui| {
-                                            ui.horizontal(|ui| {
-                                                w::prop_label(ui, theme, "网格", 64.0);
-                                                ui.label(w::body_small(theme, "sword.glb"));
+                                        if hit(&["网格", "渲染", "武器", "sword"]) {
+                                            shown += 1;
+                                            let mut en = true;
+                                            w::component_card(ui, theme, "网格渲染器", &mut en, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    w::prop_label(ui, theme, "网格", 64.0);
+                                                    ui.label(w::body_small(theme, "sword.glb"));
+                                                });
                                             });
-                                        });
+                                        }
                                     }
                                     EntityKind::None => {}
                                 }
 
                                 if scene.advanced {
-                                    let mut en = true;
-                                    w::component_card(ui, theme, "渲染 · 高级", &mut en, |ui| {
-                                        ui.checkbox(
-                                            &mut scene.cast_shadow,
-                                            RichText::new("投射阴影").size(12.0).color(theme.colors.text_2),
-                                        );
-                                        ui.horizontal(|ui| {
-                                            w::prop_label(ui, theme, "渲染层", 64.0);
-                                            ui.label(w::body_small(theme, "Default"));
+                                    if hit(&["渲染", "高级", "阴影", "渲染层"]) {
+                                        shown += 1;
+                                        let mut en = true;
+                                        w::component_card(ui, theme, "渲染 · 高级", &mut en, |ui| {
+                                            ui.checkbox(
+                                                &mut scene.cast_shadow,
+                                                RichText::new("投射阴影").size(12.0).color(theme.colors.text_2),
+                                            );
+                                            ui.horizontal(|ui| {
+                                                w::prop_label(ui, theme, "渲染层", 64.0);
+                                                ui.label(w::body_small(theme, "Default"));
+                                            });
                                         });
-                                    });
+                                    }
+                                }
+                                if !q.is_empty() && shown == 0 {
+                                    w::empty_hint(
+                                        ui,
+                                        theme,
+                                        &format!("没有匹配「{}」的属性", scene.insp_search.trim()),
+                                        "换个词：位置 / 旋转 / 缩放 / 速度 / 摄像机 / 灯光 / 敌人…",
+                                    );
                                 }
 
                                 ui.add_space(2.0);
@@ -1451,6 +1554,13 @@ impl EditorApp {
                             });
                         });
                     });
+                    }
+                    ui_kit::inspector::Page::Builtin(1) => self.rules_page(ui, theme),
+                    ui_kit::inspector::Page::Builtin(_) => self.libraries_page(ui, theme),
+                    ui_kit::inspector::Page::Custom(ci) => {
+                        ui_kit::inspector::custom_page(ui, theme, &mut self.inspector, 0, ci);
+                    }
+                }
             });
         if let Some(m) = pending {
             self.toast(m);

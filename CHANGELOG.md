@@ -1,5 +1,16 @@
 # 更新日志
 
+## v0.78.0 — 2026-12-24
+
+### 第 81 轮：引擎壳约束 · Blender 风格右栏 · 拖入素材库 · 前后端分离
+- **强制前后端分离 / 禁止上帝对象（引擎壳约束）**：新增 `editor-core/src/shell.rs`：`ENGINE_FORCES_FRONT_BACK_SPLIT = true`（引擎壳自身强制前后端分离；游戏工程默认也分离，可关）；`GameRules { front_back_split, forbid_god_objects, max_entity_components=12, max_script_fields=16, lazy_modules }` 随工程 `project.toml` 持久化，旧工程缺字段自动补默认；`check_entity()` 检查实体组件数 / 脚本字段数超限，`sanitize()` 夹紧；`ModuleSpec/MODULES` 声明内核模块 side / Eager·Lazy（scene / vfx / anim / ui / game / assets 按需加载，不必一次全载）。
+- **内核可拆分 + 无窗口后端 CLI**：`editor-app --backend <子命令>`（新增 `backend.rs`，不创建窗口）：`help / version / stats / rules / modules / search <词> / import <路径…> / libs / check <名字> <组件数> <字段数>`；`import` 扫描路径并登记到 `libraries.toml`，`check` 违规返回码 1。
+- **像 Blender 一样拖入素材库**：新增 `editor-core/src/assetlib.rs`：递归扫描文件夹 / 单文件（跳过 `.git`/`node_modules`/`target`/隐藏项，上限 400 条 / 5 万访问），按扩展名分类 贴图 / 模型 / 特效 / 音频 / 着色器 / Blender(.blend) / 其他，`LibRegistry` 登记去重（Windows 路径忽略大小写）落盘 `libraries.toml`；拖文件夹或文件进窗口即登记（全屏遮罩提示），右栏「素材库」页展示数量 / 体积 / 摘要 / 条目 / 移除；场景资源页同步显示外部素材库摘要；`.blend` 提示导出 GLB 后拖进场景。
+- **右栏改成 Blender Properties 风格**：新增 `ui-kit/src/inspector.rs`：左竖排图标页签（物体属性 / 约束 / 素材库 + 底部「＋」新建自定义页，右键删除）、顶部搜索 / 固定图钉、对象名与副标题、可折叠分组外观；场景与特效右栏统一接入；未钉住时切换选中自动回到第 1 页，钉住则保持当前页；自定义页是「键 = 值」列表，可为后续地图生成 / 专业软件面板预留；页签状态随 `ui.toml` 持久化。场景物体属性支持关键词过滤 + 空状态提示。
+- **UI 溢出约束**：右键菜单限高（窗口高度内）并改为可滚动列表 + 长文本按宽度截断省略；右栏宽度夹紧到窗口 38%（300–440px），最小 340 / 默认 390（1440 宽）；修掉 egui SidePanel 因内容未撑满把记忆宽度塌到最小值的问题（`ui.set_min_width(ui.available_width())`）；场景属性 / 特效右栏的标题、多选摘要、chip 行改为 `horizontal_wrapped`，小窗口自动换行不撑出界面；自定义页说明自动换行。
+- **验收**：`cargo test -p editor-core -p ui-kit -p editor-app --offline`：editor-core 44、ui-kit 3、editor-app **160 passed / 0 failed / 1 ignored**；`cargo check -p editor-app --tests --offline` 0 warning。新增单测：`shell::tests::s81_*`（4）、`assetlib::tests::s81_*`（4）、`inspector::tests::s81_*`（3）、`insp_pages::tests::s81_*`（3）、`cmd::tests::s81_elide_text_*`（1）、`backend::tests::s81_*`（1）；实拍 `shots/s81-04..07`。
+- **边界**：地图生成软件只做了自定义页 / 可扩展右栏预留，未内置专门生成器；Blender 兼容为右栏布局、拖拽素材库与 `.blend` 识别，不解析 `.blend` 内部数据；内核按需加载目前是模块清单 + 后端 CLI 按需加载（未把 GUI 的 VFX 大库拆成延迟加载）。
+
 ## v0.77.0 — 2026-12-24
 
 ### 第 80 轮：Godot / Unity / UE5 特效转换接入（+43 套）

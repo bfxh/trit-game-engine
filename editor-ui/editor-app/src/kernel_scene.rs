@@ -3468,7 +3468,13 @@ fn default_comp_value(name: &str) -> ComponentValue {
 // ───────────────────────────── 界面主体 ─────────────────────────────
 impl KernelScene {
     /// 三栏 + 视口（在 `EditorApp::show_scene` 里被调用；底部面板仍复用 r13 的）。
-    pub fn ui(&mut self, ctx: &egui::Context, theme: &Theme, zen: bool) {
+    pub fn ui(
+        &mut self,
+        ctx: &egui::Context,
+        theme: &Theme,
+        zen: bool,
+        shell: &mut crate::insp_pages::ShellCtx,
+    ) {
         self.sync_multi();
         // 实体照片：走视口同一套真渲染（真实贴图 + glb 网格 + 光照）现拍 128px 透明底照片。
         self.thumbs.ensure(ctx, self.doc.scene(), &self.renderer);
@@ -3533,7 +3539,7 @@ impl KernelScene {
         }
         if !zen {
             self.left_panel(ctx, theme);
-            self.right_panel(ctx, theme);
+            self.right_panel(ctx, theme, shell);
         }
         self.center(ctx, theme, zen);
         // 拖拽跟手标签（Order::Tooltip，浮在所有面板之上）
@@ -4108,21 +4114,54 @@ impl KernelScene {
             }
         }
     }
-    fn right_panel(&mut self, ctx: &egui::Context, theme: &Theme) {
+    fn right_panel(
+        &mut self,
+        ctx: &egui::Context,
+        theme: &Theme,
+        shell: &mut crate::insp_pages::ShellCtx,
+    ) {
         // 多选：右栏换成「多选检视器」（批量复制 / 粘贴 / 删除）
         if self.multi.len() > 1 {
-            self.multi_inspector(ctx, theme);
+            self.multi_inspector(ctx, theme, shell);
             return;
         }
         let Some(id) = self.selected() else {
-            egui::SidePanel::right("scene_inspector")
+            let tabs = crate::insp_pages::SCENE_TABS;
+            let (wmin, wdef, wmax) = crate::insp_pages::right_panel_widths(ctx);
+            egui::SidePanel::right("scene_inspector_v78b")
                 .resizable(true)
-                .default_width(320.0)
-                .width_range(280.0..=440.0)
+                .default_width(wdef)
+                .width_range(wmin..=wmax)
                 .frame(egui::Frame::NONE)
                 .show(ctx, |ui| {
+                    ui.set_min_width(ui.available_width()); // 撑满面板宽度，否则 egui 会把记忆宽度塌到 min
+                    let full = ui.max_rect();
                     w::paint_panel_bg(ui, theme);
-                    w::empty_hint(ui, theme, "没有选中实体", "在左侧场景树里点一个实体");
+                    ui_kit::inspector::rail(ui, theme, shell.inspector, 0, &tabs, full);
+                    let crect = ui_kit::inspector::content_rect(full);
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(crect)
+                            .layout(Layout::top_down(Align::Min)),
+                    );
+                    let ui = &mut child;
+                    match crate::insp_pages::page_of(shell.inspector, 0, tabs.len()) {
+                        ui_kit::inspector::Page::Builtin(0) => {
+                            w::empty_hint(ui, theme, "没有选中实体", "在左侧场景树里点一个实体");
+                        }
+                        ui_kit::inspector::Page::Builtin(1) => {
+                            crate::insp_pages::draw_rules_page(ui, theme, shell.rules, Some(&*self));
+                        }
+                        ui_kit::inspector::Page::Builtin(_) => {
+                            if let Some(p) = crate::insp_pages::draw_libraries_page(ui, theme, shell.asset_libs) {
+                                shell.asset_libs.retain(|l| l.path != p);
+                                crate::insp_pages::save_asset_libs_list(shell.asset_libs);
+                            }
+                        }
+                        ui_kit::inspector::Page::Custom(ci) => {
+                            ui_kit::inspector::custom_page(ui, theme, shell.inspector, 0, ci);
+                        }
+                    }
                 });
             return;
         };
@@ -4167,10 +4206,35 @@ impl KernelScene {
         let mut save_as = false;
         {
             let k = self;
-            egui::SidePanel::right("scene_inspector")                .resizable(true)                .default_width(320.0)                .width_range(280.0..=440.0)                .frame(egui::Frame::NONE)                .show(ctx, |ui| {
+            let (wmin, wdef, wmax) = crate::insp_pages::right_panel_widths(ctx);
+            egui::SidePanel::right("scene_inspector_v78b")
+                .resizable(true)
+                .default_width(wdef)
+                .width_range(wmin..=wmax)
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    ui.set_min_width(ui.available_width()); // 撑满面板宽度，否则 egui 会把记忆宽度塌到 min
                     let full = ui.max_rect();
                     w::paint_panel_bg(ui, theme);
-                    ui.painter().vline(                        full.left() + 0.5,                        full.y_range(),                        Stroke::new(1.0_f32, theme.colors.line),                    );
+                    ui.painter().vline(
+                        full.left() + 0.5,
+                        full.y_range(),
+                        Stroke::new(1.0_f32, theme.colors.line),
+                    );
+                    // v0.78.0：Blender 风格右栏（真实内核场景共用）
+                    let sel_key: usize = format!("{id}").parse().unwrap_or(0);
+                    ui_kit::inspector::follow_selection(shell.inspector, 0, sel_key);
+                    let tabs = crate::insp_pages::SCENE_TABS;
+                    ui_kit::inspector::rail(ui, theme, shell.inspector, 0, &tabs, full);
+                    let crect = ui_kit::inspector::content_rect(full);
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(crect)
+                            .layout(Layout::top_down(Align::Min)),
+                    );
+                    let ui = &mut child;
+                    match crate::insp_pages::page_of(shell.inspector, 0, tabs.len()) {
+                        ui_kit::inspector::Page::Builtin(0) => {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.add_space(12.0);
@@ -4182,6 +4246,17 @@ impl KernelScene {
                         ui.label(                            RichText::new(format!("实体 #{:02}", id))                                .size(11.0)                                .color(theme.colors.text_3),                        );
                     }
 );
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        let mut pin = shell.inspector.pinned;
+                        ui_kit::inspector::pin_button(ui, theme, &mut pin);
+                        shell.inspector.pinned = pin;
+                        ui.label(w::dim(theme, if pin {
+                            "已钉住：切换实体保持当前页"
+                        } else {
+                            "未钉住：切换实体回到属性页"
+                        }));
+                    });
                     ui.add_space(2.0);
                     ui.horizontal(|ui| {
                         ui.add_space(12.0);
@@ -4822,12 +4897,31 @@ ui.horizontal(|ui| {
                     if save_as {
                         k.begin_save_as();
                     }
+                        }
+                        ui_kit::inspector::Page::Builtin(1) => {
+                            crate::insp_pages::draw_rules_page(ui, theme, shell.rules, Some(&*k));
+                        }
+                        ui_kit::inspector::Page::Builtin(_) => {
+                            if let Some(p) = crate::insp_pages::draw_libraries_page(ui, theme, shell.asset_libs) {
+                                shell.asset_libs.retain(|l| l.path != p);
+                                crate::insp_pages::save_asset_libs_list(shell.asset_libs);
+                            }
+                        }
+                        ui_kit::inspector::Page::Custom(ci) => {
+                            ui_kit::inspector::custom_page(ui, theme, shell.inspector, 0, ci);
+                        }
+                    }
                 }
 );
         }
     }
     /// 多选时的右栏：已选列表 + 批量操作（复制 / 粘贴 / 删除 / 取消多选）。
-    fn multi_inspector(&mut self, ctx: &egui::Context, theme: &Theme) {
+    fn multi_inspector(
+        &mut self,
+        ctx: &egui::Context,
+        theme: &Theme,
+        shell: &mut crate::insp_pages::ShellCtx,
+    ) {
         let list = self.selected_list();
         let mut click: Option<EntityId> = None;
         let mut do_copy = false;
@@ -4846,10 +4940,33 @@ ui.horizontal(|ui| {
             .collect();
         {
             let k: &KernelScene = &*self;
-            egui::SidePanel::right("scene_inspector")                .resizable(true)                .default_width(320.0)                .width_range(280.0..=440.0)                .frame(egui::Frame::NONE)                .show(ctx, |ui| {
+            let (wmin, wdef, wmax) = crate::insp_pages::right_panel_widths(ctx);
+            egui::SidePanel::right("scene_inspector_v78b")
+                .resizable(true)
+                .default_width(wdef)
+                .width_range(wmin..=wmax)
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    ui.set_min_width(ui.available_width()); // 撑满面板宽度，否则 egui 会把记忆宽度塌到 min
                     let full = ui.max_rect();
                     w::paint_panel_bg(ui, theme);
-                    ui.painter().vline(                        full.left() + 0.5,                        full.y_range(),                        Stroke::new(1.0_f32, theme.colors.line),                    );
+                    ui.painter().vline(
+                        full.left() + 0.5,
+                        full.y_range(),
+                        Stroke::new(1.0_f32, theme.colors.line),
+                    );
+                    ui_kit::inspector::follow_selection(shell.inspector, 0, usize::MAX - 1);
+                    let tabs = crate::insp_pages::SCENE_TABS;
+                    ui_kit::inspector::rail(ui, theme, shell.inspector, 0, &tabs, full);
+                    let crect = ui_kit::inspector::content_rect(full);
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(crect)
+                            .layout(Layout::top_down(Align::Min)),
+                    );
+                    let ui = &mut child;
+                    match crate::insp_pages::page_of(shell.inspector, 0, tabs.len()) {
+                        ui_kit::inspector::Page::Builtin(0) => {
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         ui.add_space(12.0);
@@ -4927,6 +5044,21 @@ ui.horizontal(|ui| {
 );
                         }
 );
+
+                }
+                        ui_kit::inspector::Page::Builtin(1) => {
+                            crate::insp_pages::draw_rules_page(ui, theme, shell.rules, Some(k));
+                        }
+                        ui_kit::inspector::Page::Builtin(_) => {
+                            if let Some(p) = crate::insp_pages::draw_libraries_page(ui, theme, shell.asset_libs) {
+                                shell.asset_libs.retain(|l| l.path != p);
+                                crate::insp_pages::save_asset_libs_list(shell.asset_libs);
+                            }
+                        }
+                        ui_kit::inspector::Page::Custom(ci) => {
+                            ui_kit::inspector::custom_page(ui, theme, shell.inspector, 0, ci);
+                        }
+                    }
                 }
 );
         }
@@ -5447,7 +5579,7 @@ ui.horizontal(|ui| {
                 // 视口右上角 Gizmo 工具条：移动 / 旋转 / 缩放 · 世界/局部 · 吸附
                 egui::Area::new(egui::Id::new("scene_gizmo_toolbar"))
                     .order(egui::Order::Foreground)
-                    .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-14.0, vp.top() + 12.0))
+                    .fixed_pos(pos2((vp.right() - 268.0).max(vp.left() + 8.0), vp.top() + 12.0))
                     .show(ctx, |ui| {
                         egui::Frame::NONE
                             .fill(Color32::from_rgba_unmultiplied(18, 14, 11, 210))

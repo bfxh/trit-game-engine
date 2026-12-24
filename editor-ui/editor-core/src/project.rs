@@ -14,6 +14,7 @@
 
 use crate::anim::{intern, AnimState, Clip, Interp, Key, Kind, Warp, HANDLE_DEFAULT};
 use crate::rig3d::V3;
+use crate::shell::GameRules;
 use crate::skeleton::{Anchor, BoneDef, FxDef, Mode, RigId, Shape, Skeleton, Tint};
 use serde::{Deserialize, Serialize};
 
@@ -749,6 +750,9 @@ pub struct ProjectDoc {
     pub scene: SceneDoc,
     pub vfx: VfxDoc,
     pub anim: AnimDoc,
+    /// v0.78.0：引擎壳对游戏工程的约束（前后端分离 / 禁止上帝对象 / 内核按需）。
+    /// 老工程没有 `[rules]` → serde default 补默认值（前后端分离开、禁止上帝对象开）。
+    pub rules: GameRules,
 }
 
 impl Default for ProjectDoc {
@@ -758,6 +762,7 @@ impl Default for ProjectDoc {
             scene: SceneDoc::default(),
             vfx: VfxDoc::default(),
             anim: AnimDoc::default(),
+            rules: GameRules::default(),
         }
     }
 }
@@ -783,6 +788,7 @@ impl ProjectDoc {
             // v1 之前没有 version 字段（serde 缺字段 = 0）：按 v1 读，缺的字段已经由 serde default 补齐
             self.version = FORMAT_VERSION;
         }
+        self.rules.sanitize();
         Ok(())
     }
 
@@ -882,6 +888,7 @@ mod tests {
             locked: true,
             group: 2,
             keys: vec![VfxKeyDoc { prop: 0, t: 0.2, v: 0.5 }],
+            ..VfxClipDoc::default()
         });
         let text = doc.to_toml_pretty().unwrap();
         assert!(text.contains("[[vfx.clips]]"), "{text}");

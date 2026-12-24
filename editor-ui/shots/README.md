@@ -1,5 +1,13 @@
 # 编辑器验收截图
 
+- 当前版本（v0.78.0 引擎壳 / Blender 风格右栏 / 素材库）：`s81-*.png`（9 张，1440×900，隔离 `EDITOR_DATA_DIR` 实拍）
+  - `s81-01-scene-rail.png` / `s81-02-scene-rules.png` / `s81-03-scene-libs.png`：首版 364 宽（实际被 egui 压到 340）右栏——已由 04–07 替换为 390 宽版
+  - `s81-04-scene-wide.png`：场景右栏加宽后属性页（竖栏 + 图钉 + 名称 + Transform / 组件卡，「加」与「删除实体」完整显示）
+  - `s81-05-scene-wide-rules.png`：约束页（引擎壳锁定 / 游戏工程约束 / 当前场景自检）
+  - `s81-05-scene-wide-libs.png`：素材库页（外部素材库卡片、3 文件 chip、移除登记）
+  - `s81-06-scene-custom-tab.png`：底部「＋」新建「自定义 1」页（页名 / 添加属性 / 删除此页 / 说明换行）
+  - `s81-07-vfx-rail.png`：特效工作区右栏（竖栏 特效属性 / 约束 / 素材库 / ＋）
+  - `s81-08-vfx-rules.png` / `s81-09-vfx-libs.png`：特效工作区的约束页与素材库页
 - 当前版本（v0.75.0 换贴图）：`s78-*.png`（7 张，均使用隔离 `EDITOR_DATA_DIR` 实拍）
   - `s78-01-menu.png`：视口右键菜单新增「换贴图（PNG）…」（位于「还原整张材质」下方，着色器不显示）
   - `s78-02-dialog.png`：「换贴图（PNG）」弹窗——PNG 路径输入框、说明、替换贴图 / 取消

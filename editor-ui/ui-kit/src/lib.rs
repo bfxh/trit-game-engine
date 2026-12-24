@@ -4,6 +4,7 @@
 
 pub mod backdrop;
 pub mod glass;
+pub mod inspector;
 pub mod motion;
 pub mod theme;
 pub mod widgets;

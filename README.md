@@ -83,11 +83,11 @@ cargo run -p trit-window
 pwsh -File scripts\update-desktop.ps1
 # 或直接双击项目根的 更新桌面编辑器.cmd
 
-# 生成完整发布包：dist\TRIT-Editor-0.75.0-windows-x64\ + ZIP + 单文件 Setup.exe（内置 FFmpeg）
+# 生成完整发布包：dist\TRIT-Editor-0.78.0-windows-x64\ + ZIP + 单文件 Setup.exe（内置 FFmpeg）
 pwsh -File scripts\package-editor.ps1
 ```
 
-- 单文件 `dist\TRIT-Editor-0.75.0-Setup.exe`：双击安装到 `%LOCALAPPDATA%\Programs\TRIT Editor`，创建桌面与开始菜单快捷方式，附带卸载脚本；安装后首次启动自动找到 `tools\ffmpeg.exe`。
+- 单文件 `dist\TRIT-Editor-0.78.0-Setup.exe`：双击安装到 `%LOCALAPPDATA%\Programs\TRIT Editor`，创建桌面与开始菜单快捷方式，附带卸载脚本；安装后首次启动自动找到 `tools\ffmpeg.exe`。
 - 也可解压 ZIP 后双击 `安装引擎编辑器.cmd`，或直接运行 `引擎编辑器.exe`。
 - 脚本在资源管理器双击启动（无终端环境变量）时会自动补齐本机 `D:\cargo-home` / `E:\cargo-target\trit-editor-ui` / 工具链默认值。
 
@@ -96,7 +96,7 @@ pwsh -File scripts\package-editor.ps1
 ```powershell
 cd editor-ui
 cargo check -p editor-app --tests --offline   # 0 warning
-cargo test  -p editor-app --offline           # 152 passed / 1 ignored（v0.75.0 基线）
+cargo test  -p editor-app --offline           # 160 passed / 1 ignored（v0.78.0 基线）
 cargo build -p editor-app --release --offline
 ```
 
@@ -104,9 +104,9 @@ cargo build -p editor-app --release --offline
 
 ## 文档
 
-- [`editor-ui/README.md`](editor-ui/README.md)：编辑器完整开发记录（§1–§77）。
-- [`CHANGELOG.md`](CHANGELOG.md)：版本更新日志（当前 v0.75.0：换贴图 PNG；v0.74.2：第 77 轮审计；v0.74.1：内容拆分深水区）。
+- [`editor-ui/README.md`](editor-ui/README.md)：编辑器完整开发记录（§1–§81）。
+- [`CHANGELOG.md`](CHANGELOG.md)：版本更新日志（当前 v0.78.0：引擎壳约束 / Blender 风格右栏 / 拖入素材库 / 前后端分离；v0.77.0：Godot·Unity·UE5 特效）。
 - [`docs/PERF-v0.74.0.md`](docs/PERF-v0.74.0.md)：v0.74.0 性能与体积实测报告。
-- [`editor-ui/shots/`](editor-ui/shots)：当前验收截图（`s78-*.png` 7 张 + `s77-*.png` 6 张 + `s76-*.png` 11 张 + `s74-*.png` 14 张 + `s73-*.png` 7 张）；历史截图在 `editor-ui/shots/archive/`。
+- [`editor-ui/shots/`](editor-ui/shots)：当前验收截图（`s81-*.png` + `s80-*.png` + `s79-*.png` 等，历史截图归档在 `shots/archive/`）；历史截图在 `editor-ui/shots/archive/`。
 - [`docs/LEGACY-trit-window.md`](docs/LEGACY-trit-window.md)：旧版可玩窗口 / 旧 Studio / 联机与资产链路说明（历史）。
 - [`docs/GUI_LIQUID_GLASS_PLAN.md`](docs/GUI_LIQUID_GLASS_PLAN.md)：旧 Liquid Glass 计划与校正记录（历史）。

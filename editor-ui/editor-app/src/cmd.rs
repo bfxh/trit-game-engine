@@ -1519,6 +1519,22 @@ impl CtxMenu {
     }
 }
 
+/// 第 81 轮：按可用宽度估算截断文本（CJK 按字号宽、ASCII 按 0.56 字号宽），超出补「…」。
+pub fn elide_text(s: &str, max_w: f32, size: f32) -> String {
+    let mut w = 0.0f32;
+    let mut out = String::new();
+    for ch in s.chars() {
+        let cw = if ch.is_ascii() { size * 0.56 } else { size };
+        if w + cw > max_w - size {
+            out.push('…');
+            break;
+        }
+        w += cw;
+        out.push(ch);
+    }
+    out
+}
+
 /// 画右键菜单（玻璃浮层 · 白名单）：自绘的，不依赖 egui 自带弹层，键盘门禁由 `handle_keys` 统一管。
 pub fn show_ctx(app: &mut EditorApp, ctx: &Context, theme: &Theme) {
     if !app.ctx_menu.open {
@@ -1530,8 +1546,9 @@ pub fn show_ctx(app: &mut EditorApp, ctx: &Context, theme: &Theme) {
     // 打开当帧：右键刚松手，这帧的点击是「打开菜单」的那一下，不能当成选菜单项或点外面
     let fresh = app.ctx_menu.fresh;
     app.ctx_menu.fresh = false;
-    let menu_w = 244.0f32;
-    let est_h = 30.0 + items.len() as f32 * 28.0 + 8.0;
+    let menu_w = 244.0f32.min((screen.width() - 16.0).max(160.0));
+    let max_h = (screen.height() - 24.0).max(120.0);
+    let est_h = (30.0 + items.len() as f32 * 28.0 + 8.0).min(max_h);
     let mut pos = app.ctx_menu.pos;
     pos.x = pos.x.min(screen.right() - menu_w - 8.0).max(screen.left() + 8.0);
     pos.y = pos.y.min(screen.bottom() - est_h - 8.0).max(screen.top() + 8.0);
@@ -1580,6 +1597,14 @@ pub fn show_ctx(app: &mut EditorApp, ctx: &Context, theme: &Theme) {
                         );
                     });
                     ui.add_space(2.0);
+                    // 第 81 轮：右键菜单限高 + 可滚动，条目再多也不超出窗口
+                    let list_h = (est_h - 38.0).max(40.0);
+                    let mut scroll_clicked: Option<Exec> = None;
+                    egui::ScrollArea::vertical()
+                        .id_salt("ctxmenu_scroll")
+                        .max_height(list_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
                     for it in &items {
                         let (rect, resp) = ui.allocate_exact_size(
                             egui::vec2(ui.available_width(), 28.0),
@@ -1601,10 +1626,14 @@ pub fn show_ctx(app: &mut EditorApp, ctx: &Context, theme: &Theme) {
                                 theme.colors.accent,
                             );
                         }
+                        // 超长菜单文字按可用宽度截断，避免横向溢出菜单框
+                        let right_reserve = if it.key.is_empty() { 10.0 } else { 64.0 };
+                        let max_w = (rect.width() - 28.0 - right_reserve).max(40.0);
+                        let label = elide_text(&it.label, max_w, 12.0);
                         ui.painter().text(
                             egui::pos2(rect.left() + 28.0, rect.center().y),
                             Align2::LEFT_CENTER,
-                            &it.label,
+                            &label,
                             FontId::proportional(12.0),
                             theme.colors.text_1,
                         );
@@ -1618,8 +1647,12 @@ pub fn show_ctx(app: &mut EditorApp, ctx: &Context, theme: &Theme) {
                             );
                         }
                         if !fresh && resp.clicked() {
-                            exec = Some(it.exec);
+                            scroll_clicked = Some(it.exec);
                         }
+                    }
+                        });
+                    if scroll_clicked.is_some() {
+                        exec = scroll_clicked;
                     }
                 });
         });
@@ -2936,5 +2969,17 @@ mod tests {
             0
         );
         assert!(!help_matches(&help_query_tokens("   "), "任意"));
+    }
+
+    #[test]
+    fn s81_elide_text_keeps_short_and_truncates_long() {
+        assert_eq!(elide_text("保存", 200.0, 12.0), "保存");
+        let long = "一个特别特别特别特别特别特别特别长到根本放不下的右键菜单标签";
+        let cut = elide_text(long, 120.0, 12.0);
+        assert!(cut.ends_with('…'), "超宽应截断并补省略号：{cut}");
+        assert!(cut.chars().count() < long.chars().count());
+        // 粗略宽度（中文 1em、ASCII 0.56em）不超过预算
+        let w: f32 = cut.chars().map(|c| if c.is_ascii() { 12.0 * 0.56 } else { 12.0 }).sum();
+        assert!(w <= 120.0, "截断后宽度 {w} 应 <= 120");
     }
 }
