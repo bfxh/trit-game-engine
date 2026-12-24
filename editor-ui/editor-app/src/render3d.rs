@@ -3078,6 +3078,9 @@ pub struct SceneRenderer {
     rt_cache: std::cell::RefCell<Option<(u64, RtBvh)>>,
     /// v0.94.0：天气动画时钟（非晴 + 动画开时按 30 fps 重渲粒子 / 阵风 / 云层）。
     weather_epoch: Instant,
+    /// v0.95.0：天气动画期间的动态分辨率倍率（1.0 = 按 render_scale 全量渲染；
+    /// 帧耗时超 37 ms 时按像素预算自动收敛，保 30 fps 动画不卡 UI）。
+    weather_anim_scale: f32,
 }
 
 impl SceneRenderer {
@@ -3105,6 +3108,7 @@ impl SceneRenderer {
             shadow_cache: std::cell::RefCell::new(None),
             rt_cache: std::cell::RefCell::new(None),
             weather_epoch: Instant::now(),
+            weather_anim_scale: 1.0,
         };
         me.load_assets();
         me
@@ -3384,6 +3388,7 @@ impl SceneRenderer {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         } else {
             self.settings.weather_time = 0.0;
+            self.weather_anim_scale = 1.0;
         }
         let ppp = ctx.pixels_per_point().max(0.5);
         let want_w = (rect.width() * ppp).round().clamp(200.0, 1120.0) as u32;
@@ -3397,8 +3402,14 @@ impl SceneRenderer {
             settings: self.settings.key(),
         };
         if self.cached_key.as_ref() != Some(&key) {
+            let before_scale = self.weather_anim_scale;
             self.render_cache(ctx, scene, cam, want_w, want_h);
-            self.cached_key = Some(key);
+            // v0.95.0：动态分辨率变化时下一帧按新尺寸重渲（即使天气时间相位没跨格）。
+            self.cached_key = if (self.weather_anim_scale - before_scale).abs() > 0.004 {
+                None
+            } else {
+                Some(key)
+            };
         }
         self.tex.as_ref().map(|t| t.id())
     }
@@ -3406,7 +3417,13 @@ impl SceneRenderer {
     fn render_cache(&mut self, ctx: &egui::Context, scene: &Scene, cam: &OrbitCam, w: u32, h: u32) {
         let t0 = Instant::now();
         // v0.89.0：渲染缩放——内部按 rw×rh 渲染，再由线性纹理采样放大到显示尺寸（HUD 显示实际内部分辨率）。
-        let scale = self.settings.clone().sanitized().render_scale;
+        let mut scale = self.settings.clone().sanitized().render_scale;
+        let anim_on = self.settings.weather != 0 && self.settings.weather_anim;
+        if anim_on {
+            // v0.95.0：天气动画动态分辨率——在用户 render_scale 基础上乘动画倍率；
+            // 最低 0.30×（防极小窗口），只有动画开且帧超预算时才会收敛。
+            scale = (scale * self.weather_anim_scale).clamp(0.30, 1.0);
+        }
         let rw = (((w as f32) * scale).round() as u32).max(160).min(w);
         let rh = (((h as f32) * scale).round() as u32).max(100).min(h);
         let (rgba, tris) = self.render_pixels(scene, cam, rw, rh);
@@ -3436,6 +3453,11 @@ impl SceneRenderer {
         self.last_ms = t0.elapsed().as_secs_f32() * 1000.0;
         self.last_tris = tris;
         self.last_size = [rw, rh];
+        // v0.95.0：按实测帧耗时调节天气动画倍率（目标 30 fps ≈ 33 ms，28–37 ms 死区；单帧变化限幅）。
+        // 倍率变化由 paint() 检测并让缓存键失效，下一帧按新尺寸重渲。
+        if anim_on {
+            self.weather_anim_scale = weather_anim_scale_step(self.weather_anim_scale, self.last_ms);
+        }
     }
 
     /// 渲染一帧，返回 RGBA8（直通 alpha：背景 0，几何 255）与三角形数。
@@ -4071,6 +4093,21 @@ impl SceneRenderer {
 
         (rgba, ptris.len() as u32)
     }
+}
+
+/// v0.95.0：天气动画动态分辨率步进（纯函数）。
+/// `cur` = 当前倍率；`ms` = 上一帧实测耗时。目标 30 fps（33 ms）：
+/// 28–37 ms 死区不动；超预算按 sqrt(33/ms) 收缩、富余同式放大；
+/// 单帧变化限幅 [0.80, 1.05]，最终夹在 [0.30, 1.0]。
+fn weather_anim_scale_step(cur: f32, ms: f32) -> f32 {
+    if !cur.is_finite() || cur <= 0.0 || !ms.is_finite() || ms <= 0.0 {
+        return 1.0;
+    }
+    if (28.0..=37.0).contains(&ms) {
+        return cur.clamp(0.30, 1.0);
+    }
+    let ratio = (33.0 / ms).sqrt().clamp(0.80, 1.05);
+    (cur * ratio).clamp(0.30, 1.0)
 }
 
 fn cam_key(cam: &OrbitCam) -> [u32; 6] {
@@ -5489,23 +5526,19 @@ mod tests {
         let _ = r.paint(&ctx, rect, k.doc.scene(), &k.cam);
         assert_eq!(r.last_size, [400, 300], "1.0 缩放按原生尺寸渲染");
         assert_eq!(r.tex_size, [400, 300]);
-        // 全量测试并行跑时单次耗时会被调度抖动放大（400×300 只有几毫秒），
-        // 所以全/半分辨率各测 3 次取最小值再比较，避免偶发假失败。
-        let mut full_ms = f32::INFINITY;
-        let mut half_ms = f32::INFINITY;
-        for _ in 0..3 {
-            r.settings.render_scale = 1.0;
-            let _ = r.paint(&ctx, rect, k.doc.scene(), &k.cam);
-            full_ms = full_ms.min(r.last_ms);
-            r.settings.render_scale = 0.5;
-            let _ = r.paint(&ctx, rect, k.doc.scene(), &k.cam);
-            half_ms = half_ms.min(r.last_ms);
-        }
+        // 全量测试并行跑时 400×300 的墙钟只有几毫秒，时序断言会被调度抖动打成假失败
+        // （实见过 full=4.0 ms / half=4.4 ms）。改成确定性校验：内部像素数按倍率平方缩、
+        // 上传纹理尺寸同步，这才是渲染缩放真正要保证的契约。
+        let full_px = (r.last_size[0] * r.last_size[1]) as u64;
+        r.settings.render_scale = 0.5;
+        let _ = r.paint(&ctx, rect, k.doc.scene(), &k.cam);
         assert_eq!(r.last_size, [200, 150], "0.5 缩放宽高各一半（HUD 尺寸同步）");
         assert_eq!(r.tex_size, [200, 150], "上传纹理也按缩放后尺寸");
-        assert!(
-            half_ms < full_ms,
-            "0.5 缩放应比原生渲染快（full={full_ms:.2} ms, half={half_ms:.2} ms）"
+        let half_px = (r.last_size[0] * r.last_size[1]) as u64;
+        assert_eq!(
+            half_px * 4,
+            full_px,
+            "0.5 缩放应只栅格化 1/4 像素（full={full_px}, half={half_px}）"
         );
         r.settings.render_scale = 0.75;
         let _ = r.paint(&ctx, rect, k.doc.scene(), &k.cam);
@@ -5889,6 +5922,116 @@ mod tests {
         let (back, _) = r.render_pixels(k.doc.scene(), &cam, 400, 280);
         assert_eq!(clear_px, back, "关天气后应逐字节回到无天气画面");
         assert!(r.pass_ms.get()[8] < 0.05, "关天气后天气段耗应为 0");
+    }
+
+    #[test]
+    fn s98_rain_preset_is_dark_dense_and_animated() {
+        let src = assets_dir().join("scenes/crystal_slice.scene");
+        let k = crate::kernel_scene::open_for_test(&src).expect("打开真实场景");
+        let cam = k.cam;
+        let mut r = SceneRenderer::new(Some(&assets_dir()));
+        r.settings = RenderSettings::preset(1);
+        r.settings.shadows = true;
+        r.settings.ssao = false;
+        r.settings.ssr = false;
+        r.settings.raytrace = false;
+        r.settings.fog = false;
+        r.settings.godrays = false;
+        r.settings.probe = false;
+        r.settings.weather_anim = false;
+        r.settings.weather_time = 0.0;
+        let _ = r.load_hdri("hdri/golden_hour.hdr").expect("加载示例 HDRI");
+        r.settings.hdri = "hdri/golden_hour.hdr".to_string();
+        let (clear_px, _) = r.render_pixels(k.doc.scene(), &cam, 400, 280);
+
+        crate::weather::apply_preset(&mut r.settings, 3);
+        r.settings.weather_time = 0.0;
+        let (rain, _) = r.render_pixels(k.doc.scene(), &cam, 400, 280);
+        assert!(r.pass_ms.get()[8] > 0.0 && r.pass_ms.get()[8] < 10_000.0);
+        let (rain2, _) = r.render_pixels(k.doc.scene(), &cam, 400, 280);
+        assert_eq!(rain, rain2, "雨天同设置 / 同时间必须逐字节一致（多线程分带不得引入竞态）");
+
+        let mut changed = 0usize;
+        let mut lum_clear = 0f64;
+        let mut lum_rain = 0f64;
+        let mut sky_clear = 0f64;
+        let mut sky_rain = 0f64;
+        let mut sky_n = 0f64;
+        for y in 0..280usize {
+            for x in 0..400usize {
+                let o = (y * 400 + x) * 4;
+                let a = &clear_px[o..o + 4];
+                let b = &rain[o..o + 4];
+                lum_clear += (0.2126 * a[0] as f64 + 0.7152 * a[1] as f64 + 0.0722 * a[2] as f64) / 255.0;
+                lum_rain += (0.2126 * b[0] as f64 + 0.7152 * b[1] as f64 + 0.0722 * b[2] as f64) / 255.0;
+                if y < 70 {
+                    sky_clear += (0.2126 * a[0] as f64 + 0.7152 * a[1] as f64 + 0.0722 * a[2] as f64) / 255.0;
+                    sky_rain += (0.2126 * b[0] as f64 + 0.7152 * b[1] as f64 + 0.0722 * b[2] as f64) / 255.0;
+                    sky_n += 1.0;
+                }
+                let d = (a[0] as i32 - b[0] as i32).abs()
+                    + (a[1] as i32 - b[1] as i32).abs()
+                    + (a[2] as i32 - b[2] as i32).abs();
+                if d > 10 {
+                    changed += 1;
+                }
+            }
+        }
+        let n = (400 * 280) as f64;
+        let mean_clear = lum_clear / n;
+        let mean_rain = lum_rain / n;
+        assert!(changed > 20_000, "雨天应大幅改写画面（changed={changed}）");
+        let sky_clear_m = sky_clear / sky_n;
+        let sky_rain_m = sky_rain / sky_n;
+        assert!(
+            sky_rain_m < sky_clear_m - 0.15,
+            "暴雨天空应显著压暗（晴 {sky_clear_m:.3} → 雨 {sky_rain_m:.3}）"
+        );
+        assert!(
+            mean_rain < mean_clear + 0.01,
+            "暴雨整体不应比晴更亮（晴 {mean_clear:.3} → 雨 {mean_rain:.3}）"
+        );
+
+        // 雨丝 / 近景雨帘 / 地面涟漪 / 暴雨云都在动：时间推进 0.4 s 应改动大量像素。
+        r.settings.weather_time = 0.4;
+        let (rain_t, _) = r.render_pixels(k.doc.scene(), &cam, 400, 280);
+        let mut time_changed = 0usize;
+        for (a, b) in rain.chunks_exact(4).zip(rain_t.chunks_exact(4)) {
+            if a[..3] != b[..3] {
+                time_changed += 1;
+            }
+        }
+        assert!(time_changed > 1_000, "雨动画应改动千像素以上（实改 {time_changed}）");
+    }
+
+    #[test]
+    fn s98_weather_anim_scale_step_holds_30fps_budget() {
+        // 超过 30 fps 预算（>37 ms）：收缩倍率；59 ms 时限幅 0.80 一档。
+        let a = weather_anim_scale_step(1.0, 59.0);
+        assert!((a - 0.80).abs() < 1e-4, "59 ms 应先缩到 0.80（got {a}）");
+        // 同倍率继续按 sqrt(33/ms) 收敛。
+        let b = weather_anim_scale_step(0.80, 45.0);
+        assert!(b < 0.70 && b > 0.60, "45 ms 应缩到约 0.685（got {b}）");
+        // 死区内不动：33 ms / 28 ms / 37 ms。
+        assert_eq!(weather_anim_scale_step(0.73, 33.0), 0.73);
+        assert_eq!(weather_anim_scale_step(0.73, 28.0), 0.73);
+        assert_eq!(weather_anim_scale_step(0.73, 37.0), 0.73);
+        // 富余（<28 ms）：回升，但单帧最多 ×1.05。
+        let up = weather_anim_scale_step(0.50, 20.0);
+        assert!((up - 0.525).abs() < 1e-4, "富余时应回升到 0.525（got {up}）");
+        // 上下限：不低于 0.30、不高于 1.0；非法值回 1.0。
+        assert_eq!(weather_anim_scale_step(0.30, 200.0), 0.30);
+        assert_eq!(weather_anim_scale_step(1.0, 8.0), 1.0);
+        assert_eq!(weather_anim_scale_step(1.0, 0.0), 1.0);
+        assert_eq!(weather_anim_scale_step(f32::NAN, 40.0), 1.0);
+        // 模拟收敛：帧耗时 = 54 ms × 倍率² + 5 ms（固定开销），最终应落进 33 ms 预算附近。
+        let mut s = 1.0f32;
+        for _ in 0..24 {
+            let ms = 54.0 * s * s + 5.0;
+            s = weather_anim_scale_step(s, ms);
+        }
+        let ms = 54.0 * s * s + 5.0;
+        assert!(ms < 40.0, "收敛后帧耗时应 ≤ 40 ms（s={s:.3}, ms={ms:.1}）");
     }
 
 }
