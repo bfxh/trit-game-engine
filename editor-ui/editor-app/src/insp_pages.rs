@@ -696,7 +696,7 @@ pub fn draw_render_page(ui: &mut Ui, theme: &Theme, s: &mut RenderSettings) -> b
             insp::note(
                 ui,
                 theme,
-                "场景视口现在走线性 HDR 光栅化 + 后处理管线：曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB。参数改完立刻重渲（相机 / 场景 / 设置都在缓存键里），偏好随 ui.toml 落盘。",
+                "场景视口现在走线性 HDR 光栅化 + 后处理管线：主光方向阴影（3×3 PCF）→ 曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB。参数改完立刻重渲（相机 / 场景 / 设置都在缓存键里），偏好随 ui.toml 落盘。",
             );
         });
         ui.add_space(8.0);
@@ -733,6 +733,24 @@ pub fn draw_render_page(ui: &mut Ui, theme: &Theme, s: &mut RenderSettings) -> b
                 }
             });
             ui.label(w::dim(theme, "色调映射 = ACES 风格压高光；关掉时超过 1 的线性亮度直接截断。"));
+        });
+        ui.add_space(8.0);
+        card(ui, theme, "阴影", None, |ui| {
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "主光阴影", 60.0);
+                if w::chip(ui, theme, "开", s.shadows).clicked() {
+                    s.shadows = true;
+                }
+                if w::chip(ui, theme, "关", !s.shadows).clicked() {
+                    s.shadows = false;
+                }
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "强度", 60.0);
+                w::drag_value(ui, &mut s.shadow_strength, 0.01, 70.0);
+                ui.label(w::dim(theme, "0–1.0"));
+            });
+            ui.label(w::dim(theme, "1024² 正交深度图 + 3×3 PCF 软阴影；只压主光直射（漫反射 / 高光），环境光与补光不动。"));
         });
         ui.add_space(8.0);
         card(ui, theme, "泛光（Bloom）", None, |ui| {
@@ -1049,9 +1067,10 @@ mod tests {
     fn s83_render_settings_presets_and_sanitize() {
         assert_eq!(RenderSettings::PRESETS.len(), 4);
         assert_eq!(RenderSettings::BG_LABELS.len(), 3);
-        // 默认：色调映射开、背景透明、有微弱泛光与暗角
+        // 默认：色调映射开、背景透明、有微弱泛光与暗角、主光阴影开
         let d = RenderSettings::default();
         assert!(d.tonemap && d.bg == 0 && d.bloom > 0.0 && d.vignette > 0.0);
+        assert!(d.shadows && d.shadow_strength > 0.0);
         // 干净预设：关掉全部后处理
         let clean = RenderSettings::preset(3);
         assert!(!clean.tonemap && clean.bloom == 0.0 && clean.vignette == 0.0 && clean.bg == 0);
@@ -1063,6 +1082,8 @@ mod tests {
             bloom_threshold: -5.0,
             vignette: 3.0,
             bg: 9,
+            shadows: true,
+            shadow_strength: f32::INFINITY,
         }
         .sanitized();
         assert_eq!(bad.exposure, 1.0);
@@ -1070,8 +1091,15 @@ mod tests {
         assert_eq!(bad.bloom_threshold, 0.2);
         assert_eq!(bad.vignette, 1.0);
         assert_eq!(bad.bg, 2);
-        // 指纹：参数变化 → 键变化；+0.0 与 -0.0 归一后相同
+        assert_eq!(bad.shadow_strength, 0.78);
+        // 指纹：参数变化 → 键变化（含阴影开关 / 强度）；+0.0 与 -0.0 归一后相同
         assert_ne!(d.key(), clean.key());
+        let mut no_sh = d;
+        no_sh.shadows = false;
+        assert_ne!(no_sh.key(), d.key());
+        let mut weak_sh = d;
+        weak_sh.shadow_strength = 0.3;
+        assert_ne!(weak_sh.key(), d.key());
         let mut z = clean;
         z.vignette = -0.0;
         assert_eq!(z.key(), clean.key());

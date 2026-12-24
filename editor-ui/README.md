@@ -4811,3 +4811,25 @@ ender.asset / prefab.source / prefab.base / name / transform → 外观资源 / 
 - `cargo test -p editor-core -p ui-kit -p editor-app --offline`：editor-core **47 passed**、ui-kit **3 passed**、editor-app **168 passed / 0 failed / 1 ignored**；`cargo check -p editor-app --tests --offline` 0 warning。版本 `0.80.0`（顶栏 `00.080.0`）。
 - 新增单测：`render3d::tests::s83_postprocess_exposure_tonemap_bloom_bg_and_vignette`（干净预设透明度 / 曝光翻倍 / ACES 压高光 / 泛光外溢到相邻背景 / 暗角 / 尺寸不匹配返回空）、`insp_pages::tests::s83_render_settings_presets_and_sanitize`（预设 / NaN 与越界夹紧 / 指纹 +0.0 归一）、`persist::tests::s83_render_settings_roundtrip_and_old_toml_defaults`（保存恢复 + 旧档缺 `[render]` 回默认）。
 - 实拍：`shots/s83-01-scene-render.png`（渲染页，顶栏 `00.080.0`，右栏 5 个图标页签第 5 个选中，默认参数 + 透明背景）、`s83-02-render-cinematic.png`（点「电影」预设：曝光 1.12 / 暗角 0.42 / 泛光 0.85·阈值 0.85 / 暮色渐变背景，场景与渐变立即重渲）。
+
+## §84 v0.81.0：主光方向阴影（Shadow Map + 3×3 PCF）
+
+### ① `ShadowMap`（`render3d.rs`）
+
+- `ShadowMap::build(tris: &[RTri]) -> Option<Self>`：光方向 `ld = normalize(KEY_DIR)`，取与 `ld` 不共线的上方向，`r = normalize(cross(up, ld))`、`u = normalize(cross(ld, r))`；遍历全部世界三角形顶点求光空间 `r/u` 的包围盒，中心 `(cx, cy)`、半边长 `half = max(span) × 0.5 × 1.06`（至少 1mm）；正交投影 `sx = ((p·r - cx)/(2·half) + 0.5) × 1024`、`sy = (0.5 - (p·u - cy)/(2·half)) × 1024`、深度 `dot(p, ld)`（越大越靠近光源）；1024² 深度缓冲逐三角形 bbox 重心插值写最大深度（`NEG_INFINITY` = 空）；无三角形 / 非有限包围盒返回 `None`。
+- `ShadowMap::sample(pos, n) -> f32`（0 完全被挡、1 完全受光）：把世界点投到同一光空间像素；按 `n·ld` 算斜率 `slope = sqrt(1-ndl²)/max(ndl, 0.12)`，`bias = texel × (1.25 + 1.8 × min(slope, 4)) + half × 0.0004`；对周围 3×3 texel 做 PCF，深度 `occ <= pl + bias` 记受光；越界返回 1.0。
+- `shade()` 新增参数 `shadow: Option<&ShadowMap>`、`shadow_strength`：仅当 `dk_raw > 0` 时 `dk = dk_raw × (1 - strength × (1 - pcf))`，漫反射与 Blinn-Phong 高光都用这盏被遮挡后的 `dk`，环境光 / 补光 / 背光 / 自发光不变。
+- `render_pixels_subset`：当 `settings.shadows && settings.shadow_strength > 0.001` 才 `ShadowMap::build(&tris)`（关阴影时零构建开销）；`RasterCtx` 携带 `shadow` 与 `shadow_strength`，在按行带多线程光栅化里逐像素采样；`RenderKey.settings` 扩为 `[u32; 8]`。
+
+### ② `RenderSettings` 与 UI
+
+- 新增 `shadows: bool`（默认 `true`）、`shadow_strength: f32`（0..=1.0，默认 0.78，NaN 回 0.78）；`key()` 第 7 / 8 位分别 `shadows as u32` 与强度位模式。预设：默认 0.78、电影 0.90、明亮 0.55、干净 0.78，四个预设都开阴影。
+- `insp_pages::draw_render_page` 在「曝光与色调」和「泛光（Bloom）」之间加「阴影」卡：`主光阴影` 开 / 关 chip、`强度` `drag_value 0.01` 范围 0–1.0、说明「1024² 正交深度图 + 3×3 PCF 软阴影；只压主光直射（漫反射 / 高光），环境光与补光不动」；顶部说明改为「主光方向阴影（3×3 PCF）→ 曝光 → …」。
+- `ui.toml` `[render]` 新增 `shadows` / `shadow_strength`；旧档缺字段经 `#[serde(default)]` 自动补默认（开 / 0.78）；`s83_render_settings_roundtrip_and_old_toml_defaults` 过滤旧字段时同步过滤 `shadow*` 两行。
+
+### ③ 测试 / 实拍
+
+- `cargo test -p editor-core -p ui-kit -p editor-app --offline`：editor-core **47 passed**、ui-kit **3 passed**、editor-app **170 passed / 0 failed / 1 ignored**；`cargo check -p editor-app --tests --offline` 0 warning。版本 `0.81.0`（顶栏 `00.081.0`）。
+- 新增单测：`render3d::tests::s84_shadow_map_occludes_under_blocker_and_avoids_self_shadow`（合成地面 + 悬空遮挡板：正下方 PCF < 0.05、外侧 > 0.99、顶面 > 0.95 不自阴影、去遮挡恢复 > 0.99、空三角 None）、`render3d::tests::s84_shadows_toggle_changes_real_scene_pixels`（真实 crystal_slice：关 / 开阴影逐像素对比，变化 > 50 像素且整体亮度下降）。`insp_pages::tests::s83_render_settings_presets_and_sanitize` 补阴影默认 / 夹紧 / 指纹断言。
+- 实拍：`shots/s84-01-render-shadows.png`（电影预设 + 阴影开，塔楼在地面投下方向一致的阴影，视口 HUD 170 三角形 · 23.3 ms · 63 FPS）、`s84-02-render-shadows-off.png`（点「关」后阴影消失、右栏「关」chip 高亮，20.2 ms · 74 FPS）。
+- 边界：目前只有主光一盏方向光投影；软边为固定 3×3 PCF（未做 PCSS / 接触硬化）；阴影图每次渲染重建（约 3 ms）；SSAO / 全局光照尚未做。

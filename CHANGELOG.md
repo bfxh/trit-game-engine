@@ -1,6 +1,18 @@
 # 更新日志
 # 更新日志
 
+## v0.81.0 — 2026-12-24
+
+### 第 84 轮：主光方向阴影（Shadow Map + 3×3 PCF 软阴影）
+- **方向光阴影图**（`editor-app/src/render3d.rs` 新增 `ShadowMap`）：沿主光 `KEY_DIR` 正交投影整个场景（世界三角形按光空间 `r/u` 求包围盒，中心 + 6% 余量，1024² 深度缓冲，每 texel 存 `dot(pos, ld)` 最大深度 = 离光最近遮挡物）；纯 CPU，不依赖 GPU 纹理。
+- **斜率 bias + PCF**：采样时按像素法线 `n·ld` 算斜率 `bias = texel × (1.25 + 1.8 × slope) + half × 0.0004`（防自阴影 / 阴影痤疮），3×3 邻域平均做软边；只压主光直射（漫反射 + Blinn-Phong 高光），环境光 / 补光 / 背光与自发光不受影响。
+- **`RenderSettings` 扩展**：新增 `shadows: bool`（默认开）与 `shadow_strength: f32`（0..=1.0，默认 0.78）；`sanitized()` 夹紧 / NaN 回默认；`key() -> [u32; 8]` 把阴影开关与强度加入渲染缓存指纹；预设：默认 0.78、电影 0.90、明亮 0.55、干净 0.78（均开阴影）。
+- **右栏「渲染」页新增「阴影」卡**（位于 曝光与色调 与 泛光 之间）：主光阴影 开 / 关 chip、强度拖拽 0–1.0、说明文字；顶部说明更新为「主光方向阴影（3×3 PCF）→ 曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB」；`ui.toml` 的 `[render]` 新增 `shadows` / `shadow_strength`，旧档缺字段自动默认开、0.78。
+- **验收**：`cargo test -p editor-core -p ui-kit -p editor-app --offline`：editor-core **47 passed**、ui-kit **3 passed**、editor-app **170 passed / 0 failed / 1 ignored**；`cargo check -p editor-app --tests --offline` 0 warning。新增单测：`render3d::tests::s84_shadow_map_occludes_under_blocker_and_avoids_self_shadow`（遮挡板正下方被挡 / 外侧受光 / 顶面不自阴影 / 无遮挡恢复受光 / 空三角返回 None）、`render3d::tests::s84_shadows_toggle_changes_real_scene_pixels`（真实场景开关阴影像素明显变化且整体压暗）；`s83_*` 测试补阴影夹紧与指纹。实拍 `shots/s84-01-render-shadows.png`（电影预设 + 阴影开：塔楼在地面投下清晰阴影，170 三角形 · 23.3 ms · 63 FPS）、`s84-02-render-shadows-off.png`（同一视角阴影关：20.2 ms · 74 FPS，右栏「关」chip 高亮）。
+- **边界**：只有主光一盏方向光投影；软边是固定 3×3 PCF（无 PCSS / 接触硬化）；阴影图每帧全场景重建（约 3 ms 开销）；SSAO / 全局光照仍未做。
+
+# 更新日志
+
 ## v0.80.0 — 2026-12-24
 
 ### 第 83 轮：渲染后处理管线 · 右栏「渲染」页

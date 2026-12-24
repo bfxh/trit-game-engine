@@ -606,6 +606,10 @@ pub struct RenderSettings {
     pub vignette: f32,
     /// 背景：0 透明（默认，透出网格）/ 1 暮色渐变 / 2 夜空渐变。
     pub bg: u8,
+    /// 主光方向阴影（v0.81.0，默认开：1024² 正交深度图 + 3×3 PCF 软阴影）。
+    pub shadows: bool,
+    /// 阴影强度（0..=1.0，默认 0.78；只压主光直射，环境光 / 补光不受影响）。
+    pub shadow_strength: f32,
 }
 
 impl Default for RenderSettings {
@@ -617,6 +621,8 @@ impl Default for RenderSettings {
             bloom_threshold: 1.0,
             vignette: 0.20,
             bg: 0,
+            shadows: true,
+            shadow_strength: 0.78,
         }
     }
 }
@@ -635,11 +641,12 @@ impl RenderSettings {
         self.bloom_threshold = f(self.bloom_threshold, 0.2, 4.0, 1.0);
         self.vignette = f(self.vignette, 0.0, 1.0, 0.20);
         self.bg = self.bg.min(2);
+        self.shadow_strength = f(self.shadow_strength, 0.0, 1.0, 0.78);
         self
     }
 
     /// 进缓存键用的整数指纹（f32 用位模式，+0.0 归一）。
-    pub fn key(self) -> [u32; 6] {
+    pub fn key(self) -> [u32; 8] {
         let s = self.sanitized();
         let bits = |v: f32| if v == 0.0 { 0 } else { v.to_bits() };
         [
@@ -649,6 +656,8 @@ impl RenderSettings {
             bits(s.bloom_threshold),
             bits(s.vignette),
             s.bg as u32,
+            s.shadows as u32,
+            bits(s.shadow_strength),
         ]
     }
 
@@ -664,6 +673,8 @@ impl RenderSettings {
                 bloom_threshold: 0.85,
                 vignette: 0.42,
                 bg: 1,
+                shadows: true,
+                shadow_strength: 0.90,
             },
             2 => Self {
                 exposure: 1.45,
@@ -672,6 +683,8 @@ impl RenderSettings {
                 bloom_threshold: 1.4,
                 vignette: 0.06,
                 bg: 2,
+                shadows: true,
+                shadow_strength: 0.55,
             },
             3 => Self {
                 exposure: 1.0,
@@ -680,6 +693,8 @@ impl RenderSettings {
                 bloom_threshold: 1.0,
                 vignette: 0.0,
                 bg: 0,
+                shadows: true,
+                shadow_strength: 0.78,
             },
             _ => Self::default(),
         }
@@ -896,8 +911,8 @@ struct RenderKey {
     h: u32,
     cam: [u32; 6],
     sig: u64,
-    /// v0.80.0：后处理参数指纹（改曝光 / 泛光 / 背景等要重渲）。
-    settings: [u32; 6],
+    /// v0.80.0：后处理参数指纹（改曝光 / 泛光 / 背景 / 阴影等要重渲）。
+    settings: [u32; 8],
 }
 
 #[derive(Clone)]
@@ -946,6 +961,156 @@ struct PTri {
     /// 已乘 invz 的材质索引（0 号材质永远存在）。
     mat: u32,
     bbox: [i32; 4],
+}
+
+/// 主光方向阴影图（v0.81.0）：沿 KEY_DIR 正交投影整个场景，1024² 深度缓冲，
+/// 采样时按法线斜率加 bias 并做 3×3 PCF。纯 CPU，无需 GPU 纹理。
+struct ShadowMap {
+    res: usize,
+    r: [f32; 3],
+    u: [f32; 3],
+    ld: [f32; 3],
+    cx: f32,
+    cy: f32,
+    half: f32,
+    /// 每 texel 存 dot(世界坐标, ld)：越大离光源越近（遮挡者）；NEG_INFINITY = 无几何。
+    depth: Vec<f32>,
+}
+
+impl ShadowMap {
+    fn build(tris: &[RTri]) -> Option<Self> {
+        if tris.is_empty() {
+            return None;
+        }
+        let norm = |v: [f32; 3]| -> [f32; 3] {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-9);
+            [v[0] / l, v[1] / l, v[2] / l]
+        };
+        let cross = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let ld = norm(KEY_DIR);
+        let up_ref = if ld[1].abs() > 0.95 {
+            [0.0, 0.0, 1.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let r = norm(cross(up_ref, ld));
+        let u = norm(cross(ld, r));
+        let mut min_r = f32::INFINITY;
+        let mut max_r = f32::NEG_INFINITY;
+        let mut min_u = f32::INFINITY;
+        let mut max_u = f32::NEG_INFINITY;
+        for t in tris {
+            for p in t.p {
+                let pr = p[0] * r[0] + p[1] * r[1] + p[2] * r[2];
+                let pu = p[0] * u[0] + p[1] * u[1] + p[2] * u[2];
+                min_r = min_r.min(pr);
+                max_r = max_r.max(pr);
+                min_u = min_u.min(pu);
+                max_u = max_u.max(pu);
+            }
+        }
+        if !min_r.is_finite() || !min_u.is_finite() {
+            return None;
+        }
+        let cx = (min_r + max_r) * 0.5;
+        let cy = (min_u + max_u) * 0.5;
+        let half = (((max_r - min_r).max(max_u - min_u)) * 0.5 * 1.06).max(1.0);
+        let res = 1024usize;
+        let rf = res as f32;
+        let inv_half = 0.5 / half;
+        let mut depth = vec![f32::NEG_INFINITY; res * res];
+        // 正交投影：x/y 直接线性映射到纹理像素，深度 = dot(p, ld)。
+        let proj = |p: [f32; 3]| -> [f32; 3] {
+            let pr = p[0] * r[0] + p[1] * r[1] + p[2] * r[2];
+            let pu = p[0] * u[0] + p[1] * u[1] + p[2] * u[2];
+            let pl = p[0] * ld[0] + p[1] * ld[1] + p[2] * ld[2];
+            [
+                ((pr - cx) * inv_half + 0.5) * rf,
+                (0.5 - (pu - cy) * inv_half) * rf,
+                pl,
+            ]
+        };
+        for t in tris {
+            let a = proj(t.p[0]);
+            let b = proj(t.p[1]);
+            let c = proj(t.p[2]);
+            let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            if area.abs() < 1e-4 {
+                continue;
+            }
+            let inv_area = 1.0 / area;
+            let x0 = a[0].min(b[0]).min(c[0]).floor().max(0.0) as i32;
+            let x1 = a[0].max(b[0]).max(c[0]).ceil().min(rf) as i32;
+            let y0 = a[1].min(b[1]).min(c[1]).floor().max(0.0) as i32;
+            let y1 = a[1].max(b[1]).max(c[1]).ceil().min(rf) as i32;
+            for py in y0..y1 {
+                let fy = py as f32 + 0.5;
+                for px in x0..x1 {
+                    let fx = px as f32 + 0.5;
+                    let w0 = ((b[0] - fx) * (c[1] - fy) - (b[1] - fy) * (c[0] - fx)) * inv_area;
+                    let w1 = ((c[0] - fx) * (a[1] - fy) - (c[1] - fy) * (a[0] - fx)) * inv_area;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                        continue;
+                    }
+                    let d = w0 * a[2] + w1 * b[2] + w2 * c[2];
+                    let idx = py as usize * res + px as usize;
+                    if d > depth[idx] {
+                        depth[idx] = d;
+                    }
+                }
+            }
+        }
+        Some(Self {
+            res,
+            r,
+            u,
+            ld,
+            cx,
+            cy,
+            half,
+            depth,
+        })
+    }
+
+    /// 0 = 完全被挡、1 = 完全受光（3×3 PCF）。`n` 是像素法线，用于斜率 bias。
+    fn sample(&self, pos: [f32; 3], n: [f32; 3]) -> f32 {
+        let pr = pos[0] * self.r[0] + pos[1] * self.r[1] + pos[2] * self.r[2];
+        let pu = pos[0] * self.u[0] + pos[1] * self.u[1] + pos[2] * self.u[2];
+        let pl = pos[0] * self.ld[0] + pos[1] * self.ld[1] + pos[2] * self.ld[2];
+        let rf = self.res as f32;
+        let sx = ((pr - self.cx) / (2.0 * self.half) + 0.5) * rf;
+        let sy = (0.5 - (pu - self.cy) / (2.0 * self.half)) * rf;
+        if sx < 0.0 || sy < 0.0 || sx >= rf || sy >= rf {
+            return 1.0;
+        }
+        let ndl = (n[0] * self.ld[0] + n[1] * self.ld[1] + n[2] * self.ld[2]).max(0.0);
+        let slope = ((1.0 - ndl * ndl).max(0.0)).sqrt() / ndl.max(0.12);
+        let texel = 2.0 * self.half / rf;
+        let bias = texel * (1.25 + 1.8 * slope.min(4.0)) + self.half * 0.0004;
+        let px = sx.floor() as i32;
+        let py = sy.floor() as i32;
+        let mut lit = 0.0f32;
+        let mut cnt = 0.0f32;
+        for dy in -1..=1 {
+            let iy = (py + dy).clamp(0, self.res as i32 - 1) as usize;
+            for dx in -1..=1 {
+                let ix = (px + dx).clamp(0, self.res as i32 - 1) as usize;
+                let occ = self.depth[iy * self.res + ix];
+                if occ <= pl + bias {
+                    lit += 1.0;
+                }
+                cnt += 1.0;
+            }
+        }
+        lit / cnt
+    }
 }
 
 pub struct SceneRenderer {
@@ -1437,6 +1602,13 @@ impl SceneRenderer {
             .clamp(1, 8);
         let bands = n_threads.min(h as usize).max(1);
         let band_rows = (h as usize + bands - 1) / bands;
+        // v0.81.0：主光方向阴影图（关掉阴影或强度为 0 时跳过整个构建）。
+        let rs = self.settings.sanitized();
+        let shadow = if rs.shadows && rs.shadow_strength > 0.001 {
+            ShadowMap::build(&tris)
+        } else {
+            None
+        };
         let ctx = RasterCtx {
             w: w as i32,
             h: h as i32,
@@ -1444,6 +1616,8 @@ impl SceneRenderer {
             tris: &ptris,
             mats: &mats,
             texs: &tex_list,
+            shadow: shadow.as_ref(),
+            shadow_strength: rs.shadow_strength,
         };
         std::thread::scope(|scope| {
             let color_chunks = hdr.chunks_mut(band_rows * (w as usize) * 3);
@@ -1513,6 +1687,8 @@ struct RasterCtx<'a> {
     tris: &'a [PTri],
     mats: &'a [MatLite],
     texs: &'a [&'a TexImage],
+    shadow: Option<&'a ShadowMap>,
+    shadow_strength: f32,
 }
 
 impl RasterCtx<'_> {
@@ -1565,7 +1741,16 @@ impl RasterCtx<'_> {
                     let uv = [att[0], att[1]];
                     let n = [att[2], att[3], att[4]];
                     let pos = [att[5], att[6], att[7]];
-                    let col = shade(mat, tex, uv, n, pos, self.eye);
+                    let col = shade(
+                        mat,
+                        tex,
+                        uv,
+                        n,
+                        pos,
+                        self.eye,
+                        self.shadow,
+                        self.shadow_strength,
+                    );
                     let o = px as usize * 3;
                     crow[o] = col[0].clamp(0.0, 64.0);
                     crow[o + 1] = col[1].clamp(0.0, 64.0);
@@ -1579,6 +1764,7 @@ impl RasterCtx<'_> {
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn shade(
     mat: &MatLite,
     tex: Option<&TexImage>,
@@ -1586,6 +1772,8 @@ fn shade(
     n: [f32; 3],
     pos: [f32; 3],
     eye: [f32; 3],
+    shadow: Option<&ShadowMap>,
+    shadow_strength: f32,
 ) -> [f32; 3] {
     let nl = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
     let nn = [n[0] / nl, n[1] / nl, n[2] / nl];
@@ -1594,7 +1782,16 @@ fn shade(
         let c = t.sample(uv[0], uv[1]);
         base = [base[0] * c[0], base[1] * c[1], base[2] * c[2]];
     }
-    let dk = (nn[0] * KEY_DIR[0] + nn[1] * KEY_DIR[1] + nn[2] * KEY_DIR[2]).max(0.0);
+    let dk_raw = (nn[0] * KEY_DIR[0] + nn[1] * KEY_DIR[1] + nn[2] * KEY_DIR[2]).max(0.0);
+    // v0.81.0：主光被挡时只压直射（漫反射 + 高光），环境光 / 补光 / 背光保持。
+    let dk = if dk_raw > 0.0 {
+        match shadow {
+            Some(sm) => dk_raw * (1.0 - shadow_strength * (1.0 - sm.sample(pos, nn))),
+            None => dk_raw,
+        }
+    } else {
+        0.0
+    };
     let df = (nn[0] * FILL_DIR[0] + nn[1] * FILL_DIR[1] + nn[2] * FILL_DIR[2]).max(0.0);
     let db = (nn[0] * BACK_DIR[0] + nn[1] * BACK_DIR[1] + nn[2] * BACK_DIR[2]).max(0.0);
     let g = 0.5 - 0.5 * nn[1];
@@ -1785,6 +1982,83 @@ mod tests {
         assert!((v[corner] as u32) < (v[center] as u32));
         // 尺寸不匹配返回空
         assert!(post_process(&hdr[..3], &depth, w, h, &clean).is_empty());
+    }
+
+    fn quad_y(y: f32, half: f32, n: [f32; 3]) -> [RTri; 2] {
+        let p = [
+            [-half, y, -half],
+            [half, y, -half],
+            [half, y, half],
+            [-half, y, half],
+        ];
+        [
+            RTri {
+                p: [p[0], p[1], p[2]],
+                n: [n; 3],
+                uv: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+                mat: 0,
+            },
+            RTri {
+                p: [p[0], p[2], p[3]],
+                n: [n; 3],
+                uv: [[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                mat: 0,
+            },
+        ]
+    }
+
+    #[test]
+    fn s84_shadow_map_occludes_under_blocker_and_avoids_self_shadow() {
+        // 地面 y=0（±800mm）+ 悬空遮挡板 y=200（±200mm），主光从 KEY_DIR 方向照下来。
+        let mut tris = Vec::new();
+        tris.extend(quad_y(0.0, 800.0, [0.0, 1.0, 0.0]));
+        tris.extend(quad_y(200.0, 200.0, [0.0, 1.0, 0.0]));
+        let sm = ShadowMap::build(&tris).expect("应生成阴影图");
+        // 遮挡板正下方的地面点 → 被挡（3×3 PCF 全黑）
+        let under = sm.sample([0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        assert!(under < 0.05, "遮挡板正下方应被阴影覆盖，实际 {under}");
+        // 遮挡板外侧的地面点 → 受光
+        let outside = sm.sample([350.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        assert!(outside > 0.99, "遮挡板外侧应受光，实际 {outside}");
+        // 遮挡板自身顶面 → 不能被自己挡住（bias 生效）
+        let top = sm.sample([0.0, 200.0, 0.0], [0.0, 1.0, 0.0]);
+        assert!(top > 0.95, "遮挡板顶面不应自阴影，实际 {top}");
+        // 去掉遮挡板后正下方恢复受光
+        let floor_only = ShadowMap::build(&quad_y(0.0, 800.0, [0.0, 1.0, 0.0]));
+        let lit = floor_only.expect("仅地面").sample([0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        assert!(lit > 0.99, "没有遮挡物时应全亮，实际 {lit}");
+        assert!(ShadowMap::build(&[]).is_none());
+    }
+
+    #[test]
+    fn s84_shadows_toggle_changes_real_scene_pixels() {
+        let src = assets_dir().join("scenes/crystal_slice.scene");
+        let k = crate::kernel_scene::open_for_test(&src).expect("打开真实场景");
+        let mut r = SceneRenderer::new(Some(&assets_dir()));
+        let mut cam = k.cam;
+        cam.dist = 18_000.0;
+        r.settings.shadows = false;
+        let (off, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        r.settings.shadows = true;
+        r.settings.shadow_strength = 1.0;
+        let (on, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        let mut changed = 0usize;
+        let mut sum_off = 0u64;
+        let mut sum_on = 0u64;
+        for (a, b) in off.chunks_exact(4).zip(on.chunks_exact(4)) {
+            if a[3] == 0 && b[3] == 0 {
+                continue;
+            }
+            let da = a[0] as i32 + a[1] as i32 + a[2] as i32;
+            let db = b[0] as i32 + b[1] as i32 + b[2] as i32;
+            if (da - db).abs() > 8 {
+                changed += 1;
+            }
+            sum_off += da.max(0) as u64;
+            sum_on += db.max(0) as u64;
+        }
+        assert!(changed > 50, "开关阴影后应有明显像素变化，实际 {changed}");
+        assert!(sum_on < sum_off, "阴影应整体压暗场景：{sum_off} -> {sum_on}");
     }
 
 }
