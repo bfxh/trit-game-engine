@@ -320,7 +320,9 @@ fn wrap_centered(v: f32, center: f32, half: f32) -> f32 {
 }
 
 /// v0.95.0 天气主通道（8 线程行带并行）。`hdr` = 线性 HDR 长度 w*h*3；`depth` = 1/z（z 为相机前向 mm）；
-/// `normals` = 相机基下的视空间法线（与 SSAO / SSR 同一份）。
+/// `normals` = 相机基下的视空间法线（与 SSAO / SSR 同一份）；
+/// `sky_prefilled` = 天空是否已由 HDRI 预填（false 时背景 HDR 是纯黑，天空直接全量写天气云色，
+/// 并在后处理里作为不透明背景使用，否则 `bg` 程序化渐变会把天气天空盖掉）。
 #[allow(clippy::too_many_arguments)]
 pub fn apply_weather(
     hdr: &mut [f32],
@@ -334,6 +336,7 @@ pub fn apply_weather(
     fwd: [f32; 3],
     tan_half: f32,
     frame: &WeatherFrame,
+    sky_prefilled: bool,
 ) {
     if !frame.active() {
         return;
@@ -487,6 +490,9 @@ pub fn apply_weather(
                                 let c = mix3(c, fog, hz * 0.35);
                                 let w_sky = if rain_amt > 0.05 {
                                     // 下雨：整片换成程序化暴雨云，完全盖掉 HDRI 的太阳亮斑。
+                                    1.0
+                                } else if !sky_prefilled {
+                                    // 天空没有 HDRI 底（纯黑背景）：全量写程序化阴云 / 雪云。
                                     1.0
                                 } else {
                                     (cloud * 0.94).clamp(0.0, 1.0)
@@ -774,7 +780,7 @@ pub fn apply_weather(
                     let edge_fade = ((half_h - ly.abs()) / (half_h * 0.18).max(1e-3)).clamp(0.0, 1.0);
                     let far_fade = (1.0 - ((dm - 34.0) / 14.0).clamp(0.0, 1.0)).clamp(0.0, 1.0);
                     let col = [0.64 + 0.16 * r1, 0.73 + 0.16 * r1, 0.88 + 0.15 * r1];
-                    let alpha = (0.24 + 0.28 * r5)
+                    let alpha = (0.20 + 0.24 * r5)
                         * (0.55 + 0.45 * (1.0 - whiteout))
                         * edge_fade
                         * far_fade;
@@ -802,7 +808,7 @@ pub fn apply_weather(
                     let r3 = hash01(i, 0x7A22_0003);
                     let r4 = hash01(i, 0x7A22_0004);
                     let r5 = hash01(i, 0x7A22_0005);
-                    let dm = 1.8 + r4 * r4 * 8.2;
+                    let dm = 2.4 + r4 * r4 * 7.6;
                     let half_w = tan_half * aspect * dm;
                     let half_h = tan_half * dm;
                     let lat = (r1 * 2.0 - 1.0) * half_w * 1.05;
@@ -813,7 +819,8 @@ pub fn apply_weather(
                     // 风把雨条斜吹：横向漂移与下落高度成比例。
                     let wind_lat = wind_x * right[0] + wind_z * right[2];
                     let lat_d = lat + wind_lat * local_y * 0.10;
-                    let exposure = 0.026 + 0.008 * r3;
+                    // 近景快门更短（1/55 s 左右）：贴脸雨滴是短促的斜线，不是一整根白棍。
+                    let exposure = 0.018 + 0.006 * r3;
                     let vel = [wind_x * 0.5, -fall, wind_z * 0.5];
                     let head_m = [
                         eye_m[0] + fwd[0] * dm + right[0] * lat_d + up[0] * local_y,
@@ -841,11 +848,11 @@ pub fn apply_weather(
                         continue;
                     };
                     let col = [
+                        0.66 + 0.12 * r5,
                         0.76 + 0.12 * r5,
-                        0.84 + 0.12 * r5,
-                        0.97 + 0.10 * r5,
+                        0.92 + 0.10 * r5,
                     ];
-                    let alpha = (0.20 + 0.20 * r2) * (0.60 + 0.40 * (1.0 - whiteout));
+                    let alpha = (0.15 + 0.15 * r2) * (0.60 + 0.40 * (1.0 - whiteout));
                     draw_line_band(
                         hb,
                         depth_all,

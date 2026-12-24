@@ -4067,6 +4067,7 @@ impl SceneRenderer {
                 fwd,
                 TAN_HALF_FOV,
                 &weather_frame,
+                env_active.is_some(),
             );
             weather_on = true;
         }
@@ -4083,8 +4084,17 @@ impl SceneRenderer {
         let ms_rays = t_rays.elapsed().as_secs_f32() * 1000.0;
         // 4) 后处理：曝光 → 泛光 → 暗角 → 色调映射 → sRGB8（v0.80.0）。
         //    v0.85.0：HDRI 启用时背景已预填天空辐射，走 env_bg 分支。
+        //    v0.95.0：天气启用时天空已由 apply_weather 写进 HDR（即使没开 HDRI / IBL），
+        //    后处理必须把它当不透明背景读出，否则会被 bg 程序化暮色渐变盖掉。
         let t_post = Instant::now();
-        let rgba = post_process_impl(&hdr, &depth, w, h, &self.settings, env_active.is_some());
+        let rgba = post_process_impl(
+            &hdr,
+            &depth,
+            w,
+            h,
+            &self.settings,
+            env_active.is_some() || weather_on,
+        );
         let ms_post = t_post.elapsed().as_secs_f32() * 1000.0;
         // v0.90.0：分阶段耗时（光栅 / 阴影图 / SSAO / SSR / 大气雾 / 后处理；v0.92 加体积光 / 光追；v0.94 加天气）。
         self.pass_ms.set([
@@ -6002,6 +6012,92 @@ mod tests {
             }
         }
         assert!(time_changed > 1_000, "雨动画应改动千像素以上（实改 {time_changed}）");
+    }
+
+    #[test]
+    fn s98_rain_sky_replaces_procedural_bg_without_ibl() {
+        // 用户真实配置：IBL 关（没有 HDRI 天空预填）+ bg = 1（暮色程序化背景）+ 雾 / 体积光 / 光追开。
+        // 修复前后处理把天气写进 HDR 的天空又用暮色渐变盖掉，用户只看到紫粉色天空。
+        let src = assets_dir().join("scenes/crystal_slice.scene");
+        let k = crate::kernel_scene::open_for_test(&src).expect("打开真实场景");
+        let cam = k.cam;
+        let mut r = SceneRenderer::new(Some(&assets_dir()));
+        r.settings = RenderSettings::preset(1);
+        r.settings.ibl = false;
+        r.settings.hdri.clear();
+        r.settings.bg = 1;
+        r.settings.shadows = false;
+        r.settings.ssao = false;
+        r.settings.ssr = false;
+        r.settings.raytrace = false;
+        r.settings.fog = false;
+        r.settings.godrays = false;
+        r.settings.probe = false;
+        r.settings.weather_anim = false;
+        r.settings.weather_time = 0.0;
+        let (clear, _) = r.render_pixels(k.doc.scene(), &cam, 400, 280);
+
+        crate::weather::apply_preset(&mut r.settings, 3);
+        let (rain, _) = r.render_pixels(k.doc.scene(), &cam, 400, 280);
+        let mut clear_lum = 0.0f64;
+        let mut rain_lum = 0.0f64;
+        let mut rain_r = 0.0f64;
+        let mut rain_g = 0.0f64;
+        let mut rain_b = 0.0f64;
+        let mut clear_r = 0.0f64;
+        let mut clear_b = 0.0f64;
+        let mut n = 0.0f64;
+        for y in 0..70usize {
+            for x in 0..400usize {
+                let o = (y * 400 + x) * 4;
+                let lc = (0.2126 * clear[o] as f64 + 0.7152 * clear[o + 1] as f64 + 0.0722 * clear[o + 2] as f64) / 255.0;
+                let lr = (0.2126 * rain[o] as f64 + 0.7152 * rain[o + 1] as f64 + 0.0722 * rain[o + 2] as f64) / 255.0;
+                clear_lum += lc;
+                rain_lum += lr;
+                rain_r += rain[o] as f64 / 255.0;
+                rain_g += rain[o + 1] as f64 / 255.0;
+                rain_b += rain[o + 2] as f64 / 255.0;
+                clear_r += clear[o] as f64 / 255.0;
+                clear_b += clear[o + 2] as f64 / 255.0;
+                n += 1.0;
+            }
+        }
+        clear_lum /= n;
+        rain_lum /= n;
+        rain_r /= n;
+        rain_g /= n;
+        rain_b /= n;
+        clear_r /= n;
+        clear_b /= n;
+        // 旧 bug：雨天空被暮色渐变盖掉 → 与晴天几乎一模一样（紫粉，r 接近甚至高于 b）。修复后是冷调蓝灰。
+        assert!(
+            rain_r < rain_b * 0.92,
+            "雨天空必须是冷调铅蓝灰而不是紫粉（雨 r={rain_r:.3} g={rain_g:.3} b={rain_b:.3}；晴 r={clear_r:.3} b={clear_b:.3}）"
+        );
+        assert!(
+            rain_lum <= 0.45,
+            "雨天空不能发白（lum={rain_lum:.3}）"
+        );
+        assert!(
+            (rain_r - clear_r).abs() > 0.03 || (rain_b - clear_b).abs() > 0.03,
+            "无 IBL 时雨天空必须替换暮色背景（晴 r={clear_r:.3} b={clear_b:.3} → 雨 r={rain_r:.3} b={rain_b:.3}，lum 晴 {clear_lum:.3} → 雨 {rain_lum:.3}）"
+        );
+        // 关回晴：无 IBL 时背景回到程序化暮色，逐字节还原。
+        r.settings = RenderSettings::preset(1);
+        r.settings.ibl = false;
+        r.settings.hdri.clear();
+        r.settings.bg = 1;
+        r.settings.shadows = false;
+        r.settings.ssao = false;
+        r.settings.ssr = false;
+        r.settings.raytrace = false;
+        r.settings.fog = false;
+        r.settings.godrays = false;
+        r.settings.probe = false;
+        r.settings.weather_anim = false;
+        r.settings.weather_time = 0.0;
+        let (back, _) = r.render_pixels(k.doc.scene(), &cam, 400, 280);
+        assert_eq!(clear, back, "关天气后应逐字节回到暮色背景画面");
     }
 
     #[test]
