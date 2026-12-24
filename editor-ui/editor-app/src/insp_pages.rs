@@ -722,6 +722,15 @@ pub fn draw_render_page(
             });
         });
         ui.add_space(8.0);
+        card(ui, theme, "性能", None, |ui| {
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "渲染缩放", 60.0);
+                w::drag_value(ui, &mut s.render_scale, 0.05, 70.0);
+                ui.label(w::dim(theme, "0.5–1.0"));
+            });
+            ui.label(w::dim(theme, "视口内部渲染分辨率倍数（线性纹理放大到显示尺寸）：1.0 = 原生；0.75 ≈ 0.56× 像素；0.5 = 宽高各一半（1/4 像素）最快。只影响视口实时预览，缩略图 / 探针捕获不受影响；HUD「渲染 宽×高」显示实际内部分辨率。"));
+        });
+        ui.add_space(8.0);
         card(ui, theme, "曝光与色调", None, |ui| {
             ui.horizontal(|ui| {
                 w::prop_label(ui, theme, "曝光", 60.0);
@@ -1315,6 +1324,7 @@ mod tests {
             probe_x: f32::NAN,
             probe_y: 999_999.0,
             probe_z: f32::INFINITY,
+            render_scale: f32::NAN,
         }
         .sanitized();
         assert_eq!(bad.exposure, 1.0);
@@ -1336,6 +1346,8 @@ mod tests {
         assert_eq!(bad.probe_x, 0.0, "探针 X NaN 回默认 0");
         assert_eq!(bad.probe_y, 200_000.0, "探针 Y 越界夹到 200000");
         assert_eq!(bad.probe_z, 0.0, "探针 Z 非有限回默认 0");
+        assert_eq!(bad.render_scale, 1.0, "渲染缩放 NaN 回默认 1.0");
+        assert_eq!(d.render_scale, 1.0, "默认渲染缩放 1.0");
         assert!(!d.probe, "默认反射探针关");
         assert_eq!((d.probe_x, d.probe_y, d.probe_z), (0.0, 1600.0, 0.0), "探针默认位置 (0,1600,0)");
         assert!(!d.fog, "默认大气雾关");
@@ -1427,6 +1439,17 @@ mod tests {
         pr_hi.probe_x = -999_999.0;
         assert_eq!(pr_hi.sanitized().probe_x, -200_000.0);
         assert!(!RenderSettings::preset(1).probe, "电影预设默认不开探针，保留 HDRI 环境");
+        // v0.89.0：渲染缩放（0.5–1.0）进缓存键与夹紧
+        let mut sc = d.clone();
+        sc.render_scale = 0.75;
+        assert_ne!(sc.key(), d.key());
+        let mut sc_lo = d.clone();
+        sc_lo.render_scale = 0.2;
+        assert_eq!(sc_lo.sanitized().render_scale, 0.5);
+        let mut sc_hi = d.clone();
+        sc_hi.render_scale = 3.0;
+        assert_eq!(sc_hi.sanitized().render_scale, 1.0);
+        assert_eq!(RenderSettings::preset(1).render_scale, 1.0, "电影预设默认原生分辨率");
         let mut z = clean.clone();
         z.vignette = -0.0;
         assert_eq!(z.key(), clean.key());

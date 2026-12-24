@@ -4993,3 +4993,13 @@ ender.asset / prefab.source / prefab.base / name / transform → 外观资源 / 
 - 实拍：`shots/s91-01-probe-on.png`（探针开 (0,1600,0)，状态「已捕获 64×32 · 6 面 48² · 7.4 ms」，「反射探针」卡完整可见，HUD 48.6 ms；地面亮冷灰蓝、石塔灰紫）、`shots/s91-02-probe-off.png`（探针关，HUD 48.1 ms，地面回深蓝）；3D 区域 798×535 约 **14.3%** 像素差异 >12（61,183 像素，mean 5.9 / max 116）。
 - 边界：单探针全局替换着色环境（无距离权重 / 多探针）；48² 六面 LDR 捕获（×2.5 近似 HDR，清晰度有限）；捕获时关阴影 / SSAO / SSR / 雾 / 泛光 / 色调映射；天空与雾色不变；无 gizmo / 自动跟随；每次重捕获约 7 ms。
 
+
+
+## §92 v0.89.0：渲染缩放（半分辨率性能档）
+
+- **设置**：`RenderSettings` 新增 `render_scale: f32`（0.5–1.0，默认 1.0）→ `key()` 27 槽，4 个预设均 1.0；`sanitized()` 夹 [0.5, 1.0]、非有限回 1.0；`ui.toml` `[render] render_scale` 落盘，旧档默认 1.0。
+- **渲染**：`render_cache` 用 `sanitized().render_scale` 算 `rw = round(w×scale) clamp [160, w]`、`rh = round(h×scale) clamp [100, h]`，按 `rw×rh` 渲染并上传同尺寸纹理（线性采样放大到显示区域）；`last_size` 记实际渲染尺寸 → HUD「渲染 宽×高」同步；渲染缓存键 = 显示目标宽高 + settings 指纹（缩放变化自动重渲）；缩略图 / 探针捕获（固定 48²→64×32）/ 导出不受影响。
+- **UI**：`draw_render_page` 在「预设」卡后新增「性能」卡：渲染缩放 `drag_value(step 0.05)` + 0.5–1.0 + 说明。
+- **测试**：新增 `s92_render_scale_renders_fewer_pixels_and_updates_hud_size`（egui Context 下 paint 400×300：1.0 → last_size [400,300]/tex_size [400,300]；0.5 → [200,150] 且 last_ms < 原生；0.75 → [300,225]）；`s83_render_settings_presets_and_sanitize` 补 render_scale 字段 / NaN→1.0 / 0.2→0.5 / 3.0→1.0 / 进键 / 预设 1.0；`s83_render_settings_roundtrip_and_old_toml_defaults` 补落盘 0.75 与旧档默认 1.0；editor-app 187 passed / 1 ignored，editor-core 47，ui-kit 3，check 0 warning。
+- **实拍**：`s92-01-scale-full.png`（缩放 1.00，HUD 渲染 790×620 · 53.2 ms）、`s92-02-scale-half.png`（缩放 0.50，HUD 渲染 395×310 · 17.2 ms）；两张右栏「性能」卡完整可见、顶栏 `00.089.0`。
+- **产物**：桌面 exe v0.89.0 · 163.3 MB · SHA-256 `BBF53C8BB4380840470111AE46A275984A773398D38D4EDD443F8173FEBA998A`；dist 0.89.0（目录 / ZIP / Setup.exe）。

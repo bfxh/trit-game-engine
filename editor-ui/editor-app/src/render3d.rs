@@ -649,6 +649,10 @@ pub struct RenderSettings {
     pub probe_y: f32,
     /// 探针位置 Z（mm，默认 0；夹 ±200000）。
     pub probe_z: f32,
+    /// 渲染缩放（v0.89.0，0.5..=1.0，默认 1.0）：视口内部渲染分辨率倍数（按线性纹理放大到显示尺寸）。
+    /// 0.5 = 宽高各一半（1/4 像素）最快；0.75 ≈ 0.56× 像素；1.0 = 原生分辨率。只影响视口实时预览，
+    /// 缩略图 / 探针捕获 / 导出走各自固定尺寸。
+    pub render_scale: f32,
 }
 
 impl Default for RenderSettings {
@@ -680,6 +684,7 @@ impl Default for RenderSettings {
             probe_x: 0.0,
             probe_y: 1600.0,
             probe_z: 0.0,
+            render_scale: 1.0,
         }
     }
 }
@@ -720,12 +725,13 @@ impl RenderSettings {
         self.probe_x = f(self.probe_x, -200_000.0, 200_000.0, 0.0);
         self.probe_y = f(self.probe_y, -200_000.0, 200_000.0, 1600.0);
         self.probe_z = f(self.probe_z, -200_000.0, 200_000.0, 0.0);
+        self.render_scale = f(self.render_scale, 0.5, 1.0, 1.0);
         self.hdri = self.hdri.trim().chars().take(512).collect();
         self
     }
 
     /// 进缓存键用的整数指纹（f32 用位模式，+0.0 归一）。
-    pub fn key(&self) -> [u32; 26] {
+    pub fn key(&self) -> [u32; 27] {
         let s = self.clone().sanitized();
         let bits = |v: f32| if v == 0.0 { 0 } else { v.to_bits() };
         let hdri_key = if s.hdri.is_empty() {
@@ -762,6 +768,7 @@ impl RenderSettings {
             bits(s.probe_x),
             bits(s.probe_y),
             bits(s.probe_z),
+            bits(s.render_scale),
         ]
     }
 
@@ -797,6 +804,7 @@ impl RenderSettings {
                 probe_x: 0.0,
                 probe_y: 1600.0,
                 probe_z: 0.0,
+                render_scale: 1.0,
             },
             2 => Self {
                 exposure: 1.45,
@@ -825,6 +833,7 @@ impl RenderSettings {
                 probe_x: 0.0,
                 probe_y: 1600.0,
                 probe_z: 0.0,
+                render_scale: 1.0,
             },
             3 => Self {
                 exposure: 1.0,
@@ -853,6 +862,7 @@ impl RenderSettings {
                 probe_x: 0.0,
                 probe_y: 1600.0,
                 probe_z: 0.0,
+                render_scale: 1.0,
             },
             _ => Self::default(),
         }
@@ -1948,8 +1958,8 @@ struct RenderKey {
     h: u32,
     cam: [u32; 6],
     sig: u64,
-    /// v0.80.0：渲染设置指纹（改曝光 / 泛光 / 背景 / 阴影 / SSAO / IBL / HDRI / SSR / 大气雾 / 反射探针等要重渲）。
-    settings: [u32; 26],
+    /// v0.80.0：渲染设置指纹（改曝光 / 泛光 / 背景 / 阴影 / SSAO / IBL / HDRI / SSR / 大气雾 / 反射探针 / 渲染缩放等要重渲）。
+    settings: [u32; 27],
 }
 
 #[derive(Clone)]
@@ -2692,9 +2702,13 @@ impl SceneRenderer {
 
     fn render_cache(&mut self, ctx: &egui::Context, scene: &Scene, cam: &OrbitCam, w: u32, h: u32) {
         let t0 = Instant::now();
-        let (rgba, tris) = self.render_pixels(scene, cam, w, h);
-        let img = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
-        let size = [w as usize, h as usize];
+        // v0.89.0：渲染缩放——内部按 rw×rh 渲染，再由线性纹理采样放大到显示尺寸（HUD 显示实际内部分辨率）。
+        let scale = self.settings.clone().sanitized().render_scale;
+        let rw = (((w as f32) * scale).round() as u32).max(160).min(w);
+        let rh = (((h as f32) * scale).round() as u32).max(100).min(h);
+        let (rgba, tris) = self.render_pixels(scene, cam, rw, rh);
+        let img = ColorImage::from_rgba_unmultiplied([rw as usize, rh as usize], &rgba);
+        let size = [rw as usize, rh as usize];
         if let Some(handle) = &mut self.tex {
             if self.tex_size == size {
                 handle.set(img, TextureOptions::LINEAR);
@@ -2718,7 +2732,7 @@ impl SceneRenderer {
         }
         self.last_ms = t0.elapsed().as_secs_f32() * 1000.0;
         self.last_tris = tris;
-        self.last_size = [w, h];
+        self.last_size = [rw, rh];
     }
 
     /// 渲染一帧，返回 RGBA8（直通 alpha：背景 0，几何 255）与三角形数。
@@ -4644,5 +4658,38 @@ mod tests {
         assert!(r.probe_status.contains("未启用"));
         let (off2, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
         assert_eq!(off, off2, "关闭探针后应完全回到无探针画面");
+    }
+
+    #[test]
+    fn s92_render_scale_renders_fewer_pixels_and_updates_hud_size() {
+        let src = assets_dir().join("scenes/crystal_slice.scene");
+        let k = crate::kernel_scene::open_for_test(&src).expect("打开真实场景");
+        let mut r = SceneRenderer::new(Some(&assets_dir()));
+        r.settings = RenderSettings::preset(3);
+        r.settings.shadows = false;
+        r.settings.ssao = false;
+        r.settings.ibl = false;
+        r.settings.ssr = false;
+        r.settings.fog = false;
+        r.settings.probe = false;
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0));
+        r.settings.render_scale = 1.0;
+        let _ = r.paint(&ctx, rect, k.doc.scene(), &k.cam);
+        assert_eq!(r.last_size, [400, 300], "1.0 缩放按原生尺寸渲染");
+        assert_eq!(r.tex_size, [400, 300]);
+        let full_ms = r.last_ms;
+        r.settings.render_scale = 0.5;
+        let _ = r.paint(&ctx, rect, k.doc.scene(), &k.cam);
+        assert_eq!(r.last_size, [200, 150], "0.5 缩放宽高各一半（HUD 尺寸同步）");
+        assert_eq!(r.tex_size, [200, 150], "上传纹理也按缩放后尺寸");
+        assert!(
+            r.last_ms < full_ms,
+            "0.5 缩放应比原生渲染快（full={full_ms:.2} ms, half={:.2} ms）",
+            r.last_ms
+        );
+        r.settings.render_scale = 0.75;
+        let _ = r.paint(&ctx, rect, k.doc.scene(), &k.cam);
+        assert_eq!(r.last_size, [300, 225], "0.75 缩放 = 300×225");
     }
 }
