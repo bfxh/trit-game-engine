@@ -702,7 +702,7 @@ pub fn draw_render_page(
             insp::note(
                 ui,
                 theme,
-                "场景视口走线性 HDR 光栅化 + 后处理管线：主光方向阴影（PCSS 软阴影）→ SSAO 环境光遮蔽 → IBL / HDRI 环境光 → 曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB。参数改完立刻重渲（相机 / 场景 / 设置都在缓存键里），偏好随 ui.toml 落盘。",
+                "场景视口走线性 HDR 光栅化 + 后处理管线：主光方向阴影（PCSS 软阴影）→ SSAO 环境光遮蔽 → 屏幕空间反射（SSR）→ IBL / HDRI 环境光 → 曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB。参数改完立刻重渲（相机 / 场景 / 设置都在缓存键里），偏好随 ui.toml 落盘。",
             );
         });
         ui.add_space(8.0);
@@ -784,6 +784,24 @@ pub fn draw_render_page(
             ui.label(w::dim(theme, "屏幕空间 12 样本半球 + 3×3 模糊，接触处 / 夹角自然变暗；按像素非自发光权重暗化，发光水晶不受影响。"));
         });
         ui.add_space(8.0);
+        card(ui, theme, "屏幕空间反射（SSR）", None, |ui| {
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "SSR", 60.0);
+                if w::chip(ui, theme, "开", s.ssr).clicked() {
+                    s.ssr = true;
+                }
+                if w::chip(ui, theme, "关", !s.ssr).clicked() {
+                    s.ssr = false;
+                }
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "强度", 60.0);
+                w::drag_value(ui, &mut s.ssr_strength, 0.01, 70.0);
+                ui.label(w::dim(theme, "0–1.0"));
+            });
+            ui.label(w::dim(theme, "光滑 / 金属表面沿反射向量在深度缓冲里步进（最多 44 步），反射屏幕内可见的场景几何；按 Fresnel × (1−粗糙度)² 衰减并做 3×3 平滑，粗糙度 > 0.8 不参与；屏幕外的反射仍由环境贴图兜底。"));
+        });
+        ui.add_space(8.0);
         card(ui, theme, "环境光（IBL）", None, |ui| {
             ui.horizontal(|ui| {
                 w::prop_label(ui, theme, "IBL", 60.0);
@@ -798,6 +816,16 @@ pub fn draw_render_page(
                 w::prop_label(ui, theme, "强度", 60.0);
                 w::drag_value(ui, &mut s.ibl_strength, 0.01, 70.0);
                 ui.label(w::dim(theme, "0–2.0"));
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "旋转", 60.0);
+                w::drag_value(ui, &mut s.hdri_rot, 0.5, 70.0);
+                ui.label(w::dim(theme, "0–360°"));
+            });
+            ui.horizontal(|ui| {
+                w::prop_label(ui, theme, "亮度", 60.0);
+                w::drag_value(ui, &mut s.hdri_exposure, 0.01, 70.0);
+                ui.label(w::dim(theme, "0.1–8.0"));
             });
             ui.horizontal(|ui| {
                 w::prop_label(ui, theme, "HDRI", 60.0);
@@ -839,7 +867,7 @@ pub fn draw_render_page(
                     .size(11.0)
                     .color(status_col),
             );
-            ui.label(w::dim(theme, "程序化天空：暮色地平 / 蓝天顶 / 地面反弹 + 主光太阳光斑。加载等距柱状 .hdr（Radiance RGBE）后：天空背景直接用 HDRI，预滤波 mip 链按粗糙度驱动高光反射，32×16 余弦辐照度图驱动漫反射；IBL 关 = 环境光与 HDRI 天空一起停，回到上面的背景。"));
+            ui.label(w::dim(theme, "程序化天空：暮色地平 / 蓝天顶 / 地面反弹 + 主光太阳光斑。加载等距柱状 .hdr（Radiance RGBE）后：天空背景直接用 HDRI，预滤波 mip 链按粗糙度驱动高光反射，32×16 余弦辐照度图驱动漫反射；旋转 0–360° 绕 +Y 对齐 HDRI 太阳与主光，亮度只缩放 HDRI 天空与环境光；IBL 关 = 环境光与 HDRI 天空一起停，回到上面的背景。"));
         });
         ui.add_space(8.0);
         card(ui, theme, "泛光（Bloom）", None, |ui| {
@@ -1184,6 +1212,7 @@ mod tests {
         assert!(d.shadows && d.shadow_strength > 0.0 && d.shadow_softness > 0.0);
         assert!(d.ssao && d.ssao_strength > 0.0);
         assert!(d.ibl && d.ibl_strength > 0.0);
+        assert!(d.ssr && d.ssr_strength > 0.0);
         // 干净预设：关掉全部后处理
         let clean = RenderSettings::preset(3);
         assert!(!clean.tonemap && clean.bloom == 0.0 && clean.vignette == 0.0 && clean.bg == 0);
@@ -1203,6 +1232,10 @@ mod tests {
             ibl: true,
             ibl_strength: f32::NAN,
             hdri: "  hdri/golden_hour.hdr  ".to_string(),
+            ssr: true,
+            ssr_strength: f32::NAN,
+            hdri_rot: f32::NAN,
+            hdri_exposure: f32::NAN,
         }
         .sanitized();
         assert_eq!(bad.exposure, 1.0);
@@ -1215,6 +1248,9 @@ mod tests {
         assert_eq!(bad.ssao_strength, 0.65);
         assert_eq!(bad.ibl_strength, 0.65);
         assert_eq!(bad.hdri, "hdri/golden_hour.hdr", "HDRI 路径应去首尾空白");
+        assert_eq!(bad.ssr_strength, 0.65, "SSR 强度 NaN 夹回默认");
+        assert_eq!(bad.hdri_rot, 0.0, "HDRI 旋转 NaN 回 0");
+        assert_eq!(bad.hdri_exposure, 1.0, "HDRI 亮度 NaN 回 1");
         // 指纹：参数变化 → 键变化（含阴影 / SSAO 开关与强度）；+0.0 与 -0.0 归一后相同
         assert_ne!(d.key(), clean.key());
         let mut no_sh = d.clone();
@@ -1245,6 +1281,29 @@ mod tests {
         let mut same_hdri = with_hdri.clone();
         same_hdri.hdri = "  hdri/golden_hour.hdr  ".to_string();
         assert_eq!(same_hdri.key(), with_hdri.key());
+        // v0.86.0：SSR 开关与强度进缓存键
+        let mut no_ssr = d.clone();
+        no_ssr.ssr = false;
+        assert_ne!(no_ssr.key(), d.key());
+        let mut weak_ssr = d.clone();
+        weak_ssr.ssr_strength = 0.2;
+        assert_ne!(weak_ssr.key(), d.key());
+        // v0.86.0：HDRI 旋转角（环绕 0–360）与亮度（夹 0.1–8.0）进缓存键
+        let mut rot = d.clone();
+        rot.hdri_rot = 130.0;
+        assert_ne!(rot.key(), d.key());
+        let mut rot_wrap = d.clone();
+        rot_wrap.hdri_rot = -30.0;
+        assert_eq!(rot_wrap.sanitized().hdri_rot, 330.0, "负角度应环绕到 0–360");
+        let mut rot_720 = d.clone();
+        rot_720.hdri_rot = 720.0;
+        assert_eq!(rot_720.sanitized().hdri_rot, 0.0);
+        let mut dim = d.clone();
+        dim.hdri_exposure = 0.4;
+        assert_ne!(dim.key(), d.key());
+        let mut bright = d.clone();
+        bright.hdri_exposure = 99.0;
+        assert_eq!(bright.sanitized().hdri_exposure, 8.0);
         let mut z = clean.clone();
         z.vignette = -0.0;
         assert_eq!(z.key(), clean.key());

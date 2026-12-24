@@ -4933,3 +4933,27 @@ ender.asset / prefab.source / prefab.base / name / transform → 外观资源 / 
 - 实拍：`shots/s88-01-hdri-golden-hour.png`（HDRI golden_hour：金色黄昏天空 + 太阳，地面受光偏暖、场景整体更亮，右栏 IBL 卡完整可见含已加载状态，48.4 ms）、`s88-02-hdri-procedural.png`（同一视角程序化天空：暮色渐变偏冷，34.9 ms）。视口对比约 93% 像素变化（44.9 万像素 >12 色阶，mean 90.6，max 198）。
 - 性能：HDRI 初版渲染 101.6 ms；快速三角近似 + 天空半分辨率取样后 48.4 ms（同场景程序化 34.9 ms）。
 - 边界：只解析 `.hdr`；无 HDRI 旋转 / 单独曝光参数；无局部探针 / 遮挡；mip 预滤波与 32×16 辐照度为近似。
+
+
+## §89 v0.86.0：屏幕空间反射（SSR）+ HDRI 旋转与亮度
+
+### ① SSR（`render3d.rs`）
+
+- 每像素材质缓冲 `gloss`（2 通道 `[roughness, metallic]`）：`raster_band` 命中像素时写入，背景默认 `[1.0, 0.0]`；多线程扫描带一并切片传递。
+- `apply_ssr(hdr, depth, normals, gloss, w, h, strength)`：`depth > 0` 且 `roughness ≤ 0.8` 的像素，视空间法线翻到朝相机一侧，`V` = 表面→眼睛，反射 `R = 2(N·V)N − V`；`R.z > −0.06`（朝屏幕外）跳过。起点 `P + N·max(z×0.004, 1) mm`，屏幕空间步进 **≤44 步**：`step₀ = max(z×0.005, 1)`、每步 `×1.07`、`max_t = z×2.5`，首步按像素哈希抖动 0.30–1.0。投影出屏 / `q.z ≤ 0.5` 停止；命中条件 `0 < q.z − z_scene < max(z_scene×0.05, 2)`，若 `q.z − z_scene ≥ thick` 说明穿到更近物体身后 → 遮挡停止。权重 `strength × (1−ro)² × (0.40 + 0.60·min(1, fres×2.2))`（Schlick，`f0 = 0.04(1−m) + 0.45m`）× 屏幕边缘 6% 渐隐 × 距离渐隐 `0.35 + 0.65·min(1, 1.5(1−t/max_t))`，夹 ≤0.9；命中 HDR 取 3×3 几何像素平均；混合 `hdr = hdr·(1−w) + 反射色·w`。全分辨率、行带多线程。
+- 调用于 SSAO 之后、后处理之前（`rs.ssr && rs.ssr_strength > 0.001`）。
+- `RenderSettings`：`ssr: bool`（默认开）、`ssr_strength: f32`（0–1，默认 0.65，0 = 关），进 `key()`；预设「电影」0.85 /「明亮」0.50 /「干净」0.65；`RenderKey.settings` 扩为 `[u32; 18]`。
+
+### ② HDRI 旋转与亮度（`render3d.rs`）
+
+- `RenderSettings`：`hdri_rot: f32`（度，默认 0；`sanitized` 环绕 `[0, 360)`，NaN → 0）、`hdri_exposure: f32`（0.1–8.0，默认 1.0，NaN → 1.0）；两者进 `key()` 并随 `ui.toml` 落盘。
+- `env_rotate_dir(dir, rot_deg)`：环境绕 +Y 旋转（采样局部 = `[x·c − z·s, y, x·s + z·c]`，rot=0 直接返回）。
+- 天空背景：`env.sample_dir(env_rotate_dir(d, rot)) × hdri_exposure`（夹 0..64）；`shade`：`e.irradiance(env_rotate_dir(nn, rot)) × exp`、`e.specular(env_rotate_dir(refl, rot), ro) × exp`；`RasterCtx` 新增 `env_rot` / `env_exp`。程序化天空与主光 / 补光不受影响。
+
+### ③ UI 与测试 / 实拍
+
+- 「渲染」页：SSAO 卡后新增「屏幕空间反射（SSR）」卡（开 / 关 / 强度 0–1.0 + 说明）；「环境光（IBL）」卡加「旋转 0–360°」「亮度 0.1–8.0」两行；顶部管线说明更新为 SSAO → SSR → IBL / HDRI。
+- `cargo test -p editor-app -p editor-core -p ui-kit --offline`：editor-app **183 passed / 0 failed / 1 ignored**、editor-core **47 passed**、ui-kit **3 passed**；`cargo check -p editor-app --tests --offline` 0 warning。版本 `0.86.0`（顶栏 `00.086.0`）。
+- 新增单测 3 个：`s89_ssr_blends_screen_space_reflection_into_glossy_pixels`（合成缓冲：强度 0 不改；粗糙度 1.0 不参与；光滑倾斜面把左侧亮块反射进平面，亮块自身不变）、`s89_ssr_changes_real_scene_glossy_surfaces`（真实场景 SSR 开 / 关改变光滑水晶像素）、`s89_hdri_rotation_aligns_sun_and_exposure_scales_env`（旋转还原恒等；旋转 140° 真实场景 >3000 像素变化；亮度 0.35 天空上沿 / 整体变暗）；`s83_render_settings_presets_and_sanitize` 补 SSR 开关 / 强度、HDRI 旋转 / 亮度进键、NaN 默认值、负角环绕 330° / 720° → 0°、亮度夹 8.0；`persist` roundtrip 补 4 个字段落盘与旧档默认。
+- 实拍：`shots/s89-01-ssr-on.png`（SSR 开 0.85，HUD 48.8 ms）、`s89-02-ssr-off.png`（SSR 关，HUD 45.6 ms；宽景 60 m 仅水晶簇 roughness 0.18 参与，3D 区域 18 像素 >4 / max 38，主要变化在晶簇中段）、`s89-03-hdri-rotated.png`（旋转 140.00 / 亮度 1.00：天空转粉紫暮霭、太阳离开视野、受光转冷，HUD 49.0 ms）、`s89-04-hdri-rot0.png`（旋转 0.00：金色黄昏 + 太阳，HUD 48.0 ms）；旋转对比 3D 区域 798×535 约 **81.4%** 像素 >12 色阶（34.8 万），mean 71.9 / max 261。
+- 边界：SSR 仅屏幕空间可见几何、单层反射（不递归）、roughness > 0.8 不参与、厚度按 5% 深度估计；HDRI 旋转 / 亮度无关键帧动画，亮度不作用于主光 / 补光；`ui.toml` 旧档缺新字段自动默认（SSR 开 0.65、旋转 0、亮度 1.0）。

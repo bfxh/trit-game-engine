@@ -1159,18 +1159,26 @@ mod tests {
         let mut st = UiSettings::default();
         st.render = RenderSettings::preset(1); // 电影
         st.render.hdri = "hdri/golden_hour.hdr".to_string(); // v0.85.0：HDRI 路径随 ui.toml 落盘
+        st.render.ssr = true;
+        st.render.ssr_strength = 0.75; // v0.86.0：SSR 开关与强度随 ui.toml 落盘
+        st.render.hdri_rot = 130.0;
+        st.render.hdri_exposure = 0.8; // v0.86.0：HDRI 旋转角 / 亮度随 ui.toml 落盘
         let text = toml::to_string(&st).unwrap();
         let back: UiSettings = toml::from_str(&text).unwrap();
         assert_eq!(back.render, st.render);
         // 旧版 ui.toml 没有 [render]：缺字段回默认（色调映射开、透明背景、无 HDRI）
         let old = text
             .lines()
-            .filter(|l| !l.starts_with("exposure") && !l.starts_with("tonemap") && !l.starts_with("bloom") && !l.starts_with("vignette") && !l.starts_with("bg") && !l.starts_with("shadow") && !l.starts_with("ssao") && !l.starts_with("ibl") && !l.starts_with("hdri"))
+            .filter(|l| !l.starts_with("exposure") && !l.starts_with("tonemap") && !l.starts_with("bloom") && !l.starts_with("vignette") && !l.starts_with("bg") && !l.starts_with("shadow") && !l.starts_with("ssao") && !l.starts_with("ibl") && !l.starts_with("hdri") && !l.starts_with("ssr"))
             .collect::<Vec<_>>()
             .join("\n");
         let parsed: UiSettings = toml::from_str(&old).unwrap();
         assert_eq!(parsed.render, RenderSettings::default());
         assert!(parsed.render.hdri.is_empty());
+        assert!(parsed.render.ssr, "旧档缺 ssr 应回默认开");
+        assert_eq!(parsed.render.ssr_strength, 0.65);
+        assert_eq!(parsed.render.hdri_rot, 0.0);
+        assert_eq!(parsed.render.hdri_exposure, 1.0);
     }
 
 }

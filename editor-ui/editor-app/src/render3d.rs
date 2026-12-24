@@ -623,6 +623,15 @@ pub struct RenderSettings {
     /// HDRI 环境贴图路径（v0.85.0，默认空 = 程序化天空；相对路径落在 assets 目录，
     /// 如 `"hdri/golden_hour.hdr"`；把 .hdr 拖进窗口也会直接填这里）。
     pub hdri: String,
+    /// 屏幕空间反射 SSR（v0.86.0，默认开：光滑 / 金属表面沿反射向量在深度缓冲里步进，
+    /// 命中场景几何就按 Fresnel × 粗糙度权重把反射色混入像素）。
+    pub ssr: bool,
+    /// SSR 强度（0..=1.0，默认 0.65；0 = 关）。
+    pub ssr_strength: f32,
+    /// HDRI 旋转角（v0.86.0，度，0..360，默认 0）：环境绕 +Y 旋转，用来对齐 HDRI 太阳与场景主光。
+    pub hdri_rot: f32,
+    /// HDRI 亮度（v0.86.0，0.1..8.0，默认 1.0）：只缩放 HDRI 天空背景与 HDRI 驱动的 IBL 辐照 / 高光。
+    pub hdri_exposure: f32,
 }
 
 impl Default for RenderSettings {
@@ -642,6 +651,10 @@ impl Default for RenderSettings {
             ibl: true,
             ibl_strength: 0.65,
             hdri: String::new(),
+            ssr: true,
+            ssr_strength: 0.65,
+            hdri_rot: 0.0,
+            hdri_exposure: 1.0,
         }
     }
 }
@@ -664,12 +677,24 @@ impl RenderSettings {
         self.shadow_softness = f(self.shadow_softness, 0.0, 1.0, 0.55);
         self.ssao_strength = f(self.ssao_strength, 0.0, 1.0, 0.65);
         self.ibl_strength = f(self.ibl_strength, 0.0, 2.0, 0.65);
+        self.ssr_strength = f(self.ssr_strength, 0.0, 1.0, 0.65);
+        self.hdri_rot = if self.hdri_rot.is_finite() {
+            let r = self.hdri_rot % 360.0;
+            if r < 0.0 {
+                r + 360.0
+            } else {
+                r
+            }
+        } else {
+            0.0
+        };
+        self.hdri_exposure = f(self.hdri_exposure, 0.1, 8.0, 1.0);
         self.hdri = self.hdri.trim().chars().take(512).collect();
         self
     }
 
     /// 进缓存键用的整数指纹（f32 用位模式，+0.0 归一）。
-    pub fn key(&self) -> [u32; 14] {
+    pub fn key(&self) -> [u32; 18] {
         let s = self.clone().sanitized();
         let bits = |v: f32| if v == 0.0 { 0 } else { v.to_bits() };
         let hdri_key = if s.hdri.is_empty() {
@@ -694,6 +719,10 @@ impl RenderSettings {
             s.ibl as u32,
             bits(s.ibl_strength),
             hdri_key,
+            s.ssr as u32,
+            bits(s.ssr_strength),
+            bits(s.hdri_rot),
+            bits(s.hdri_exposure),
         ]
     }
 
@@ -717,6 +746,10 @@ impl RenderSettings {
                 ibl: true,
                 ibl_strength: 0.85,
                 hdri: String::new(),
+                ssr: true,
+                ssr_strength: 0.85,
+                hdri_rot: 0.0,
+                hdri_exposure: 1.0,
             },
             2 => Self {
                 exposure: 1.45,
@@ -733,6 +766,10 @@ impl RenderSettings {
                 ibl: true,
                 ibl_strength: 0.55,
                 hdri: String::new(),
+                ssr: true,
+                ssr_strength: 0.50,
+                hdri_rot: 0.0,
+                hdri_exposure: 1.0,
             },
             3 => Self {
                 exposure: 1.0,
@@ -749,6 +786,10 @@ impl RenderSettings {
                 ibl: true,
                 ibl_strength: 0.65,
                 hdri: String::new(),
+                ssr: true,
+                ssr_strength: 0.65,
+                hdri_rot: 0.0,
+                hdri_exposure: 1.0,
             },
             _ => Self::default(),
         }
@@ -824,6 +865,15 @@ fn fast_asin(y: f32) -> f32 {
 }
 
 /// 方向（世界空间）→ 等距柱状 UV：u = atan2(x,z)/2π + 0.5，v = 0.5 − asin(y)/π（v=0 天顶）。
+/// v0.86.0：把世界方向按 HDRI 旋转角（度）转到环境贴图局部空间（环境绕 +Y 旋转 rot_deg 度）。
+fn env_rotate_dir(dir: [f32; 3], rot_deg: f32) -> [f32; 3] {
+    if rot_deg == 0.0 {
+        return dir;
+    }
+    let (s, c) = rot_deg.to_radians().sin_cos();
+    [dir[0] * c - dir[2] * s, dir[1], dir[0] * s + dir[2] * c]
+}
+
 fn env_dir_to_uv(dir: [f32; 3]) -> (f32, f32) {
     let l = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])
         .sqrt()
@@ -1608,6 +1658,225 @@ fn apply_ssao(
     }
 }
 
+/// 屏幕空间反射（v0.86.0）：对光滑 / 金属表面（`gloss` 每像素 [roughness, metallic]）按视空间
+/// 法线算反射向量，在深度缓冲里沿屏幕空间步进（最多 44 步、步长每步 ×1.07）；命中场景几何就把
+/// 命中处 HDR 颜色（3×3 平滑）按「强度 × (1−粗糙度)² × Fresnel × 屏幕边缘 / 距离渐隐」权重
+/// 混入原像素（`hdr = hdr·(1−w) + 反射色·w`），替代原天空反射。粗糙度 > 0.8 不参与。
+/// 全分辨率、按行带多线程；纯函数（只改 `hdr`），方便单测喂合成深度缓冲。
+fn apply_ssr(
+    hdr: &mut [f32],
+    depth: &[f32],
+    normals: &[f32],
+    gloss: &[f32],
+    w: u32,
+    h: u32,
+    strength: f32,
+) {
+    let w = w as usize;
+    let h = h as usize;
+    let n = w * h;
+    if n == 0
+        || w < 3
+        || h < 3
+        || hdr.len() < n * 3
+        || depth.len() < n
+        || normals.len() < n * 3
+        || gloss.len() < n * 2
+    {
+        return;
+    }
+    let wf = w as f32;
+    let hf = h as f32;
+    let aspect = (wf / hf).max(0.05);
+    let tan = TAN_HALF_FOV;
+    let s_ssr = strength.clamp(0.0, 1.0);
+    // 每像素 4 通道：rgb = 反射色 × 权重（已乘权重），a = 权重（0 = 没命中）。
+    let mut refl = vec![[0.0f32; 4]; n];
+    let n_threads = std::thread::available_parallelism()
+        .map(|v| v.get())
+        .unwrap_or(4)
+        .clamp(1, 8);
+    let bands = n_threads.min(h).max(1);
+    let band_rows = (h + bands - 1) / bands;
+    {
+        let hdr_in: &[f32] = hdr;
+        std::thread::scope(|scope| {
+            for (bi, chunk) in refl.chunks_mut(band_rows * w).enumerate() {
+                let y0 = bi * band_rows;
+                let rows = chunk.len() / w;
+                scope.spawn(move || {
+                    for row in 0..rows {
+                        let y = y0 + row;
+                        let v = (y as f32 + 0.5) / hf;
+                        let ndcy = (1.0 - v * 2.0) * tan;
+                        for x in 0..w {
+                            let i = y * w + x;
+                            let d = depth[i];
+                            if d <= 0.0 {
+                                continue;
+                            }
+                            let gi = i * 2;
+                            let ro = gloss[gi].clamp(0.0, 1.0);
+                            if ro > 0.8 {
+                                continue;
+                            }
+                            let mo = gloss[gi + 1].clamp(0.0, 1.0);
+                            let no = i * 3;
+                            let nx = normals[no];
+                            let ny = normals[no + 1];
+                            let nz = normals[no + 2];
+                            let nl = (nx * nx + ny * ny + nz * nz).sqrt();
+                            if !nl.is_finite() || nl < 0.5 {
+                                continue;
+                            }
+                            let mut nrm = [nx / nl, ny / nl, nz / nl];
+                            let z = 1.0 / d;
+                            let u = (x as f32 + 0.5) / wf;
+                            let p = [
+                                (u * 2.0 - 1.0) * tan * aspect * z,
+                                ndcy * z,
+                                z,
+                            ];
+                            let pl = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt().max(1e-6);
+                            // 视空间里相机看 +Z，表面法线朝相机（分量多为 −Z）；
+                            // 统一成朝相机一侧（与 SSAO 的 +n 半球约定一致）。
+                            let vdir = [-p[0] / pl, -p[1] / pl, -p[2] / pl];
+                            let mut ndv = nrm[0] * vdir[0] + nrm[1] * vdir[1] + nrm[2] * vdir[2];
+                            if ndv < 0.0 {
+                                nrm = [-nrm[0], -nrm[1], -nrm[2]];
+                                ndv = -ndv;
+                            }
+                            ndv = ndv.clamp(0.0, 1.0);
+                            // 反射向量 R = 2(N·V)N − V（V = 表面→眼睛）。
+                            let r = [
+                                2.0 * ndv * nrm[0] - vdir[0],
+                                2.0 * ndv * nrm[1] - vdir[1],
+                                2.0 * ndv * nrm[2] - vdir[2],
+                            ];
+                            // 反射朝屏幕外（背离相机）→ 屏幕里追不到，交给环境贴图。
+                            if r[2] > -0.06 {
+                                continue;
+                            }
+                            // Schlick Fresnel：f0 用金属度近似（金属 0.45 / 非金属 0.04）。
+                            let f0 = 0.04 * (1.0 - mo) + 0.45 * mo;
+                            let fres = f0 + (1.0 - f0) * (1.0 - ndv).powi(5);
+                            let base_w =
+                                s_ssr * (1.0 - ro).powi(2) * (0.40 + 0.60 * (fres * 2.2).min(1.0));
+                            // 太弱（粗糙面 / 正对视角的非金属）省掉一遍步进。
+                            if base_w < 0.006 {
+                                continue;
+                            }
+                            let eps = (z * 0.004).max(1.0);
+                            let start = [
+                                p[0] + nrm[0] * eps,
+                                p[1] + nrm[1] * eps,
+                                p[2] + nrm[2] * eps,
+                            ];
+                            // 每像素确定性抖动第一步，打散步进条纹。
+                            let mut hash = (x as u32)
+                                .wrapping_mul(374_761_393)
+                                .wrapping_add((y as u32).wrapping_mul(668_265_263));
+                            hash = (hash ^ (hash >> 13)).wrapping_mul(1_274_126_177);
+                            let jitter = ((hash >> 8) & 0xff) as f32 / 255.0;
+                            let mut step = (z * 0.005).max(1.0);
+                            let max_t = (z * 2.5).max(400.0);
+                            let mut t = step * (0.30 + 0.70 * jitter);
+                            let mut q = [
+                                start[0] + r[0] * t,
+                                start[1] + r[1] * t,
+                                start[2] + r[2] * t,
+                            ];
+                            let mut hit: Option<(usize, usize, f32)> = None;
+                            for _ in 0..44 {
+                                if q[2] <= 0.5 || t > max_t {
+                                    break;
+                                }
+                                let invq = 1.0 / q[2];
+                                let sx = ((q[0] * invq / (tan * aspect)) * 0.5 + 0.5) * wf;
+                                let sy = (0.5 - (q[1] * invq / tan) * 0.5) * hf;
+                                if sx < 0.0 || sy < 0.0 || sx >= wf - 1.0 || sy >= hf - 1.0 {
+                                    break;
+                                }
+                                let ix = sx as usize;
+                                let iy = sy as usize;
+                                let ds = depth[iy * w + ix];
+                                if ds > 0.0 {
+                                    let zs = 1.0 / ds;
+                                    let diff = q[2] - zs;
+                                    if diff > 0.0 {
+                                        let thick = (zs * 0.05).max(2.0);
+                                        if diff < thick {
+                                            hit = Some((ix, iy, 1.0 - t / max_t));
+                                            break;
+                                        }
+                                        // 穿到近处物体身后 → 被遮挡，停止。
+                                        break;
+                                    }
+                                }
+                                step *= 1.07;
+                                t += step;
+                                q = [
+                                    start[0] + r[0] * t,
+                                    start[1] + r[1] * t,
+                                    start[2] + r[2] * t,
+                                ];
+                            }
+                            let Some((hx, hy, fade_t)) = hit else {
+                                continue;
+                            };
+                            // 屏幕边缘渐隐，避免硬截断。
+                            let edge = (hx as f32)
+                                .min((w - 1 - hx) as f32)
+                                .min(hy as f32)
+                                .min((h - 1 - hy) as f32);
+                            let edge_k = (edge / (0.06 * wf.min(hf)).max(1.0)).clamp(0.0, 1.0);
+                            let dist_k = (fade_t * 1.5).clamp(0.0, 1.0);
+                            let weight =
+                                (base_w * edge_k * (0.35 + 0.65 * dist_k)).clamp(0.0, 0.9);
+                            if weight < 0.004 {
+                                continue;
+                            }
+                            // 命中处 3×3 取平均，压低镜面采样噪点。
+                            let mut acc = [0.0f32; 3];
+                            let mut cnt = 0.0f32;
+                            for oy in -1i32..=1 {
+                                for ox in -1i32..=1 {
+                                    let cx = (hx as i32 + ox).clamp(0, w as i32 - 1) as usize;
+                                    let cy = (hy as i32 + oy).clamp(0, h as i32 - 1) as usize;
+                                    let k = cy * w + cx;
+                                    if depth[k] <= 0.0 {
+                                        continue;
+                                    }
+                                    acc[0] += hdr_in[k * 3];
+                                    acc[1] += hdr_in[k * 3 + 1];
+                                    acc[2] += hdr_in[k * 3 + 2];
+                                    cnt += 1.0;
+                                }
+                            }
+                            if cnt < 1.0 {
+                                continue;
+                            }
+                            let inv = weight / cnt;
+                            chunk[row * w + x] =
+                                [acc[0] * inv, acc[1] * inv, acc[2] * inv, weight];
+                        }
+                    }
+                });
+            }
+        });
+    }
+    // 混合：hdr = hdr·(1 − w) + 反射色·w。
+    for i in 0..n {
+        let a = refl[i][3];
+        if a > 0.0 {
+            let o = i * 3;
+            for k in 0..3 {
+                hdr[o + k] = hdr[o + k] * (1.0 - a) + refl[i][k];
+            }
+        }
+    }
+}
+
 // ─────────────────────────── 渲染器 ───────────────────────────
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1616,8 +1885,8 @@ struct RenderKey {
     h: u32,
     cam: [u32; 6],
     sig: u64,
-    /// v0.80.0：渲染设置指纹（改曝光 / 泛光 / 背景 / 阴影 / SSAO / IBL / HDRI 等要重渲）。
-    settings: [u32; 14],
+    /// v0.80.0：渲染设置指纹（改曝光 / 泛光 / 背景 / 阴影 / SSAO / IBL / HDRI / SSR / HDRI 旋转亮度等要重渲）。
+    settings: [u32; 18],
 }
 
 #[derive(Clone)]
@@ -2419,6 +2688,11 @@ impl SceneRenderer {
         // v0.82.0：SSAO 用的视空间法线（3 通道）与非自发光权重（1 通道）。
         let mut normals = vec![0.0f32; (w as usize) * (h as usize) * 3];
         let mut ao_w = vec![0.0f32; (w as usize) * (h as usize)];
+        // v0.86.0：SSR 用的每像素材质缓冲 [roughness, metallic]（默认粗糙 1.0 = 不反光）。
+        let mut gloss = vec![0.0f32; (w as usize) * (h as usize) * 2];
+        for c in gloss.chunks_exact_mut(2) {
+            c[0] = 1.0;
+        }
         let n_threads = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4)
@@ -2458,11 +2732,13 @@ impl SceneRenderer {
                     ];
                     let dl = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
                     d = [d[0] / dl, d[1] / dl, d[2] / dl];
-                    let c = env.sample_dir(d);
+                    // v0.86.0：HDRI 旋转角对齐主光 + HDRI 亮度只缩放环境天空。
+                    let c = env.sample_dir(env_rotate_dir(d, rs.hdri_rot));
+                    let ex = rs.hdri_exposure;
                     sky[hy * hw + hx] = [
-                        c[0].clamp(0.0, 64.0),
-                        c[1].clamp(0.0, 64.0),
-                        c[2].clamp(0.0, 64.0),
+                        (c[0] * ex).clamp(0.0, 64.0),
+                        (c[1] * ex).clamp(0.0, 64.0),
+                        (c[2] * ex).clamp(0.0, 64.0),
                     ];
                 }
             }
@@ -2512,25 +2788,33 @@ impl SceneRenderer {
             shadow_softness: rs.shadow_softness,
             env: env_active,
             ibl_strength: if rs.ibl { rs.ibl_strength } else { 0.0 },
+            env_rot: rs.hdri_rot,
+            env_exp: rs.hdri_exposure,
         };
         std::thread::scope(|scope| {
             let color_chunks = hdr.chunks_mut(band_rows * (w as usize) * 3);
             let depth_chunks = depth.chunks_mut(band_rows * (w as usize));
             let normal_chunks = normals.chunks_mut(band_rows * (w as usize) * 3);
             let ao_chunks = ao_w.chunks_mut(band_rows * (w as usize));
-            for (bi, (((cb, db), nb), ab)) in color_chunks
+            let gloss_chunks = gloss.chunks_mut(band_rows * (w as usize) * 2);
+            for (bi, ((((cb, db), nb), ab), gb)) in color_chunks
                 .zip(depth_chunks)
                 .zip(normal_chunks)
                 .zip(ao_chunks)
+                .zip(gloss_chunks)
                 .enumerate()
             {
                 let y0 = bi * band_rows;
-                scope.spawn(move || ctx.raster_band(y0, cb, db, nb, ab));
+                scope.spawn(move || ctx.raster_band(y0, cb, db, nb, ab, gb));
             }
         });
         // 3.5) 屏幕空间环境光遮蔽（v0.82.0）：在 HDR 进后处理前乘进去。
         if rs.ssao && rs.ssao_strength > 0.001 {
             apply_ssao(&mut hdr, &depth, &normals, &ao_w, w, h, rs.ssao_strength);
+        }
+        // 3.6) 屏幕空间反射（v0.86.0）：光滑 / 金属表面反射屏幕内可见的场景几何。
+        if rs.ssr && rs.ssr_strength > 0.001 {
+            apply_ssr(&mut hdr, &depth, &normals, &gloss, w, h, rs.ssr_strength);
         }
         // 4) 后处理：曝光 → 泛光 → 暗角 → 色调映射 → sRGB8（v0.80.0）。
         //    v0.85.0：HDRI 启用时背景已预填天空辐射，走 env_bg 分支。
@@ -2603,6 +2887,9 @@ struct RasterCtx<'a> {
     /// v0.85.0：HDRI 环境贴图（None = 程序化天空）。
     env: Option<&'a EnvMap>,
     ibl_strength: f32,
+    /// v0.86.0：HDRI 旋转角（度）与亮度（影响 IBL 辐照 / 高光）。
+    env_rot: f32,
+    env_exp: f32,
 }
 
 impl RasterCtx<'_> {
@@ -2613,6 +2900,7 @@ impl RasterCtx<'_> {
         depth_band: &mut [f32],
         normal_band: &mut [f32],
         ao_band: &mut [f32],
+        gloss_band: &mut [f32],
     ) {
         let w = self.w;
         let rows = depth_band.len() / w as usize;
@@ -2639,6 +2927,7 @@ impl RasterCtx<'_> {
                 let crow = &mut color_band[row * w as usize * 3..(row + 1) * w as usize * 3];
                 let nrow = &mut normal_band[row * w as usize * 3..(row + 1) * w as usize * 3];
                 let arow = &mut ao_band[row * w as usize..(row + 1) * w as usize];
+                let grow = &mut gloss_band[row * w as usize * 2..(row + 1) * w as usize * 2];
                 let fx0 = t.bbox[0] as f32 + 0.5;
                 for px in t.bbox[0]..=t.bbox[2] {
                     let fx = px as f32 + 0.5;
@@ -2676,6 +2965,8 @@ impl RasterCtx<'_> {
                         self.shadow_softness,
                         self.env,
                         self.ibl_strength,
+                        self.env_rot,
+                        self.env_exp,
                     );
                     let o = px as usize * 3;
                     crow[o] = col[0].clamp(0.0, 64.0);
@@ -2688,6 +2979,9 @@ impl RasterCtx<'_> {
                     nrow[o + 1] = nn[0] * self.cam_u[0] + nn[1] * self.cam_u[1] + nn[2] * self.cam_u[2];
                     nrow[o + 2] = nn[0] * self.cam_f[0] + nn[1] * self.cam_f[1] + nn[2] * self.cam_f[2];
                     arow[xi] = ao_w;
+                    // v0.86.0：记录材质粗糙度 / 金属度给 SSR（背景保持默认 [1.0, 0.0]）。
+                    grow[xi * 2] = mat.roughness.clamp(0.0, 1.0);
+                    grow[xi * 2 + 1] = mat.metallic.clamp(0.0, 1.0);
                 }
             }
         }
@@ -2767,6 +3061,8 @@ fn shade(
     shadow_softness: f32,
     env: Option<&EnvMap>,
     ibl_strength: f32,
+    env_rot: f32,
+    env_exp: f32,
 ) -> ([f32; 3], f32) {
     let nl = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
     let nn = [n[0] / nl, n[1] / nl, n[2] / nl];
@@ -2794,7 +3090,11 @@ fn shade(
     if ibl_strength > 0.001 {
         let s_ibl = ibl_strength.clamp(0.0, 2.0);
         let irr = match env {
-            Some(e) => e.irradiance(nn),
+            // v0.86.0：HDRI 旋转对齐（法线转到环境局部空间）+ 亮度缩放。
+            Some(e) => {
+                let v = e.irradiance(env_rotate_dir(nn, env_rot));
+                [v[0] * env_exp, v[1] * env_exp, v[2] * env_exp]
+            }
             None => env_irradiance(nn),
         };
         let keep = (1.0 - 0.65 * s_ibl.min(1.0)).max(0.0);
@@ -2842,7 +3142,10 @@ fn shade(
         refl = [refl[0] / rl, refl[1] / rl, refl[2] / rl];
         let ro = mat.roughness.clamp(0.0, 1.0);
         let es = match env {
-            Some(e) => e.specular(refl, ro),
+            Some(e) => {
+                let v = e.specular(env_rotate_dir(refl, env_rot), ro);
+                [v[0] * env_exp, v[1] * env_exp, v[2] * env_exp]
+            }
             None => env_specular(refl, ro),
         };
         let fres_pow = (1.0 - ndv).powi(5);
@@ -3535,5 +3838,188 @@ mod tests {
         assert!(r.hdri_status.contains("加载失败"), "{}", r.hdri_status);
         let _ = r.load_hdri("");
         assert!(r.hdri_status.contains("未加载"), "{}", r.hdri_status);
+    }
+
+    #[test]
+    fn s89_ssr_blends_screen_space_reflection_into_glossy_pixels() {
+        // 合成视空间缓冲：48×48，平面在 z=1000 且法线向左倾斜（反射朝屏幕左前方），
+        // 左侧 4..12 列放一个更近（z=700）的高亮块；镜面反射应把亮块颜色混进中间偏右的平面像素。
+        let (w, h) = (48usize, 48usize);
+        let n = w * h;
+        let mut hdr = vec![0.0f32; n * 3];
+        let mut depth = vec![0.0f32; n];
+        let mut normals = vec![0.0f32; n * 3];
+        let mut gloss = vec![1.0f32; n * 2];
+        let nl = (0.45f32 * 0.45 + 0.89 * 0.89).sqrt();
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                let block = (4..12).contains(&x);
+                depth[i] = if block { 1.0 / 700.0 } else { 1.0 / 1000.0 };
+                let c = if block { [8.0, 6.0, 3.0] } else { [0.2, 0.2, 0.2] };
+                hdr[i * 3] = c[0];
+                hdr[i * 3 + 1] = c[1];
+                hdr[i * 3 + 2] = c[2];
+                normals[i * 3] = -0.45 / nl;
+                normals[i * 3 + 2] = -0.89 / nl;
+                gloss[i * 2] = 0.12;
+                gloss[i * 2 + 1] = 0.25;
+            }
+        }
+        // 强度 0：完全不改
+        let mut hdr0 = hdr.clone();
+        apply_ssr(&mut hdr0, &depth, &normals, &gloss, 48, 48, 0.0);
+        assert_eq!(hdr0, hdr, "SSR 强度 0 不应改动 HDR");
+        // 粗糙度 1.0：全不参与
+        let mut rough = gloss.clone();
+        for c in rough.chunks_exact_mut(2) {
+            c[0] = 1.0;
+        }
+        let mut hdr_rough = hdr.clone();
+        apply_ssr(&mut hdr_rough, &depth, &normals, &rough, 48, 48, 1.0);
+        assert_eq!(hdr_rough, hdr, "粗糙度 1.0 不应有屏幕空间反射");
+        // 正常强度：应有一批像素被替换成亮块颜色（亮度明显上升），亮块自身不变
+        let mut hdr1 = hdr.clone();
+        apply_ssr(&mut hdr1, &depth, &normals, &gloss, 48, 48, 1.0);
+        let mut changed = 0usize;
+        let mut brighter = 0usize;
+        for i in 0..n {
+            let o = i * 3;
+            let before = hdr[o] + hdr[o + 1] + hdr[o + 2];
+            let after = hdr1[o] + hdr1[o + 1] + hdr1[o + 2];
+            if (after - before).abs() > 0.05 {
+                changed += 1;
+                let x = i % w;
+                if after > before && (12..w).contains(&x) {
+                    brighter += 1;
+                }
+            }
+        }
+        assert!(
+            changed > 20 && brighter > 20,
+            "SSR 应把左侧亮块反射进光滑平面（changed={changed}, brighter={brighter}）"
+        );
+        // 亮块本身（x 4..12）不应被反射改写（法线倾斜使其反射大多朝下 / 朝外）
+        let mut block_changed = 0usize;
+        for y in 0..h {
+            for x in 4..12 {
+                let i = y * w + x;
+                let o = i * 3;
+                if (hdr1[o] - hdr[o]).abs() > 0.05 {
+                    block_changed += 1;
+                }
+            }
+        }
+        assert_eq!(block_changed, 0, "亮块自身应保持不变");
+    }
+
+    #[test]
+    fn s89_ssr_changes_real_scene_glossy_surfaces() {
+        let src = assets_dir().join("scenes/crystal_slice.scene");
+        let k = crate::kernel_scene::open_for_test(&src).expect("打开真实场景");
+        let mut r = SceneRenderer::new(Some(&assets_dir()));
+        let mut cam = k.cam;
+        cam.dist = 18_000.0;
+        // 干净预设基础：关掉阴影 / SSAO / IBL 以外的干扰，只比较 SSR 开关差异
+        r.settings = RenderSettings::preset(3);
+        r.settings.shadows = false;
+        r.settings.ssao = false;
+        r.settings.ibl = false;
+        r.settings.ssr = false;
+        let (off, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        r.settings.ssr = true;
+        r.settings.ssr_strength = 1.0;
+        let (on, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        let mut changed = 0usize;
+        let mut total_diff = 0i64;
+        for (a, b) in off.chunks_exact(4).zip(on.chunks_exact(4)) {
+            if a[3] != 255 {
+                continue;
+            }
+            let d = (a[0] as i32 - b[0] as i32).abs()
+                + (a[1] as i32 - b[1] as i32).abs()
+                + (a[2] as i32 - b[2] as i32).abs();
+            if d > 4 {
+                changed += 1;
+                total_diff += d as i64;
+            }
+        }
+        assert!(
+            changed > 10,
+            "真实场景光滑水晶应被 SSR 反射改写（changed={changed}, diff={total_diff}）"
+        );
+    }
+
+    #[test]
+    fn s89_hdri_rotation_aligns_sun_and_exposure_scales_env() {
+        // env_rotate_dir：环境绕 +Y 旋转 θ 后，世界方向 R_y(θ)·s 采样到原环境方向 s
+        let s = [0.35f32, 0.30, 0.89];
+        let (sn, cs) = 140f32.to_radians().sin_cos();
+        let world = [s[0] * cs + s[2] * sn, s[1], -s[0] * sn + s[2] * cs];
+        let local = env_rotate_dir(world, 140.0);
+        assert!(
+            (local[0] - s[0]).abs() < 1e-4
+                && (local[1] - s[1]).abs() < 1e-4
+                && (local[2] - s[2]).abs() < 1e-4,
+            "旋转后采样坐标应还原：{local:?} vs {s:?}"
+        );
+        assert_eq!(env_rotate_dir(s, 0.0), s);
+
+        // 真实场景：加载 golden_hour 后旋转 140° 天空太阳 / 受光显著变化；亮度 0.35 整体压暗
+        let src = assets_dir().join("scenes/crystal_slice.scene");
+        let k = crate::kernel_scene::open_for_test(&src).expect("打开真实场景");
+        let mut r = SceneRenderer::new(Some(&assets_dir()));
+        let mut cam = k.cam;
+        cam.dist = 18_000.0;
+        r.settings = RenderSettings::preset(3);
+        r.settings.shadows = false;
+        r.settings.ssao = false;
+        r.settings.ssr = false;
+        r.settings.ibl = true;
+        r.settings.ibl_strength = 1.0;
+        let _ = r.load_hdri("hdri/golden_hour.hdr").expect("加载示例 HDRI");
+        r.settings.hdri = "hdri/golden_hour.hdr".to_string();
+        let (base, _) = r.render_pixels(k.doc.scene(), &cam, 240, 160);
+        r.settings.hdri_rot = 140.0;
+        let (rot, _) = r.render_pixels(k.doc.scene(), &cam, 240, 160);
+        let mut changed = 0usize;
+        for (a, b) in base.chunks_exact(4).zip(rot.chunks_exact(4)) {
+            let d = (a[0] as i32 - b[0] as i32).abs()
+                + (a[1] as i32 - b[1] as i32).abs()
+                + (a[2] as i32 - b[2] as i32).abs();
+            if d > 12 {
+                changed += 1;
+            }
+        }
+        assert!(
+            changed > 3000,
+            "旋转 HDRI 140° 应显著改变天空与受光（changed={changed}）"
+        );
+        // 亮度 0.35：天空上沿（纯 HDRI 背景）明显压暗，整幅平均亮度也下降
+        r.settings.hdri_rot = 0.0;
+        r.settings.hdri_exposure = 0.35;
+        let (dim, _) = r.render_pixels(k.doc.scene(), &cam, 240, 160);
+        let lum = |px: &[u8]| -> i64 {
+            px.chunks_exact(4)
+                .filter(|p| p[3] == 255)
+                .map(|p| p[0] as i64 + p[1] as i64 + p[2] as i64)
+                .sum()
+        };
+        let top = |px: &[u8]| -> i64 {
+            px[..240 * 14 * 4]
+                .chunks_exact(4)
+                .map(|p| p[0] as i64 + p[1] as i64 + p[2] as i64)
+                .sum()
+        };
+        let (lb, ld) = (lum(&base), lum(&dim));
+        let (tb, td) = (top(&base), top(&dim));
+        assert!(
+            td * 10 < tb * 8,
+            "HDRI 亮度 0.35 应把天空上沿明显压暗（base={tb}, dim={td}）"
+        );
+        assert!(
+            ld * 10 < lb * 9,
+            "HDRI 亮度 0.35 应让整体画面变暗（base={lb}, dim={ld}）"
+        );
     }
 }
