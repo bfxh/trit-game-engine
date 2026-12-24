@@ -5003,3 +5003,13 @@ ender.asset / prefab.source / prefab.base / name / transform → 外观资源 / 
 - **测试**：新增 `s92_render_scale_renders_fewer_pixels_and_updates_hud_size`（egui Context 下 paint 400×300：1.0 → last_size [400,300]/tex_size [400,300]；0.5 → [200,150] 且 last_ms < 原生；0.75 → [300,225]）；`s83_render_settings_presets_and_sanitize` 补 render_scale 字段 / NaN→1.0 / 0.2→0.5 / 3.0→1.0 / 进键 / 预设 1.0；`s83_render_settings_roundtrip_and_old_toml_defaults` 补落盘 0.75 与旧档默认 1.0；editor-app 187 passed / 1 ignored，editor-core 47，ui-kit 3，check 0 warning。
 - **实拍**：`s92-01-scale-full.png`（缩放 1.00，HUD 渲染 790×620 · 53.2 ms）、`s92-02-scale-half.png`（缩放 0.50，HUD 渲染 395×310 · 17.2 ms）；两张右栏「性能」卡完整可见、顶栏 `00.089.0`。
 - **产物**：桌面 exe v0.89.0 · 163.3 MB · SHA-256 `BBF53C8BB4380840470111AE46A275984A773398D38D4EDD443F8173FEBA998A`；dist 0.89.0（目录 / ZIP / Setup.exe）。
+
+
+## §93 v0.90.0：渲染分阶段耗时剖析（性能卡显示 6 段耗时）
+
+- **渲染统计**：`SceneRenderer` 新增 `pub pass_ms: std::cell::Cell<[f32; 6]>` = [光栅, 阴影图, SSAO, SSR, 大气雾, 后处理]（ms）。`render_pixels_view`（`&self`，所以用 `Cell` 写回）在阴影图构建 / 多线程光栅 / SSAO / SSR / 大气雾 / 后处理前后各取一次 `Instant`；未启用的条件阶段记 0（关闭时计时块空转 <0.05 ms）。`render_cache` 的 `last_ms` 是整个 `render_pixels` 的墙钟，`pass_ms` 合计不含天空预填 / 场景准备 / 纹理上传。
+- **UI**：`draw_render_page(ui, theme, s, hdri_status, probe_status, pass_ms: [f32; 6])` 第 6 参；「性能」卡渲染缩放说明下方加一行 dim 小字：`上次渲染分阶段（合计 X ms，不含天空预填 / 场景准备）：光栅 … · 阴影图 … · SSAO … · SSR … · 大气雾 … · 后处理 … ms`。`kernel_scene.rs` 3 处调用补 `self.renderer.pass_ms.get()` / `k.renderer.pass_ms.get()`；`draw_render_page_temp` 与 insp 测试传 `[0.0; 6]`。
+- **实测（实拍）**：`s93-01-pipeline-timing.png`：缩放 1.0，HUD 52.6 ms（渲染 790×620），合计 40.2 ms = 光栅 12.7 · 阴影图 4.4 · SSAO 5.8 · SSR 1.9 · 大气雾 4.4 · 后处理 10.9；`s93-02-timing-half-scale.png`：缩放 0.5，HUD 18.4 ms（渲染 395×310），合计 14.9 ms = 光栅 3.6 · 阴影图 4.5 · SSAO 2.0 · SSR 0.8 · 大气雾 1.2 · 后处理 2.7（阴影图分辨率无关，占比升到约 30%）。两张顶栏 `00.090.0`、右栏「性能」卡完整。
+- **试验（未采纳）**：半分辨率 SSR——2×2 降采样四缓冲 → 调 `apply_ssr`(w/2,h/2) → 半分辨率「反射增量」双线性加回全分辨率 HDR；单测 `s93_ssr_half…` 实测真实场景全分辨率 SSR 只占 6.6 ms（仅水晶正面等少量像素步进），降采样 + 回插固定开销约 4 ms，整体 6.6 → 10.6 ms 反而更慢，已完整回退（未进版本）。
+- **测试**：新增 `s93_pass_timings_break_down_real_render_stages`——preset(1) 电影 + 关 IBL / 探针 / HDRI，480×330 渲染后 6 段均 >0 且 <5000 ms；再关阴影 / SSAO / SSR / 雾，对应阶段 <0.05 ms 而光栅、后处理仍 >0。editor-app 188 passed / 1 ignored，editor-core 47，ui-kit 3，check 0 warning。
+- **产物**：桌面 exe v0.90.0 · 163.3 MB · SHA-256 `DE81022B0C217C5537824667E114FA47630D9D76EA28824F8E75830A13357E35`；dist 0.90.0（目录 / ZIP / Setup.exe）。

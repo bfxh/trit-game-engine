@@ -4165,6 +4165,7 @@ impl KernelScene {
                                 &mut self.renderer.settings,
                                 &self.renderer.hdri_status,
                                 &self.renderer.probe_status,
+                                self.renderer.pass_ms.get(),
                             );
                         }
                         ui_kit::inspector::Page::Builtin(_) => {
@@ -4926,6 +4927,7 @@ ui.horizontal(|ui| {
                                 &mut k.renderer.settings,
                                 &k.renderer.hdri_status,
                                 &k.renderer.probe_status,
+                                k.renderer.pass_ms.get(),
                             );
                         }
                         ui_kit::inspector::Page::Builtin(_) => {
@@ -5086,6 +5088,7 @@ ui.horizontal(|ui| {
                                 &mut k.renderer.settings,
                                 &k.renderer.hdri_status,
                                 &k.renderer.probe_status,
+                                k.renderer.pass_ms.get(),
                             );
                         }
                         ui_kit::inspector::Page::Builtin(_) => {

@@ -690,6 +690,7 @@ pub fn draw_map_page(ui: &mut Ui, theme: &Theme) -> Option<String> {
 /// 右栏「渲染」页（v0.80.0，场景工作区第 5 个内置页）：编辑 `SceneRenderer.settings` 后处理参数。
 /// v0.85.0：`hdri_status` 显示 HDRI 环境贴图加载结果（由 `SceneRenderer` 维护）。
 /// v0.88.0：`probe_status` 显示反射探针捕获结果（由 `SceneRenderer` 维护）。
+/// v0.90.0：`pass_ms` = 上次渲染分阶段耗时（光栅 / 阴影图 / SSAO / SSR / 大气雾 / 后处理，ms）。
 /// 返回 true 表示有改动；缓存键自带 settings 指纹，下一帧视口自动重渲。
 pub fn draw_render_page(
     ui: &mut Ui,
@@ -697,6 +698,7 @@ pub fn draw_render_page(
     s: &mut RenderSettings,
     hdri_status: &str,
     probe_status: &str,
+    pass_ms: [f32; 6],
 ) -> bool {
     let before = s.clone().sanitized();
     page_scroll(ui, |ui| {
@@ -729,6 +731,14 @@ pub fn draw_render_page(
                 ui.label(w::dim(theme, "0.5–1.0"));
             });
             ui.label(w::dim(theme, "视口内部渲染分辨率倍数（线性纹理放大到显示尺寸）：1.0 = 原生；0.75 ≈ 0.56× 像素；0.5 = 宽高各一半（1/4 像素）最快。只影响视口实时预览，缩略图 / 探针捕获不受影响；HUD「渲染 宽×高」显示实际内部分辨率。"));
+            let sum: f32 = pass_ms.iter().sum();
+            ui.label(w::dim(
+                theme,
+                &format!(
+                    "上次渲染分阶段（合计 {:.1} ms，不含天空预填 / 场景准备）：光栅 {:.1} · 阴影图 {:.1} · SSAO {:.1} · SSR {:.1} · 大气雾 {:.1} · 后处理 {:.1} ms",
+                    sum, pass_ms[0], pass_ms[1], pass_ms[2], pass_ms[3], pass_ms[4], pass_ms[5]
+                ),
+            ));
         });
         ui.add_space(8.0);
         card(ui, theme, "曝光与色调", None, |ui| {
@@ -996,7 +1006,7 @@ pub fn draw_render_page_temp(ui: &mut Ui, theme: &Theme) {
         .ctx()
         .data(|d| d.get_temp::<RenderSettings>(id))
         .unwrap_or_default();
-    let _ = draw_render_page(ui, theme, &mut s, "", "");
+    let _ = draw_render_page(ui, theme, &mut s, "", "", [0.0; 6]);
     ui.ctx().data_mut(|d| d.insert_temp(id, s));
 }
 

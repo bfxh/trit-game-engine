@@ -2398,6 +2398,9 @@ pub struct SceneRenderer {
     probe_key: Option<[u32; 11]>,
     /// 反射探针状态（右栏「渲染」页显示）。
     pub probe_status: String,
+    /// v0.90.0：上次渲染各阶段耗时（ms）：[光栅, 阴影图, SSAO, SSR, 大气雾, 后处理]；
+    /// `render_pixels_view` 拿的是 `&self`，所以用 `Cell` 写回；未启用 / 跳过的阶段记 0。
+    pub pass_ms: std::cell::Cell<[f32; 6]>,
 }
 
 impl SceneRenderer {
@@ -2421,6 +2424,7 @@ impl SceneRenderer {
             probe_map: None,
             probe_key: None,
             probe_status: "未启用反射探针（用 HDRI / 程序化环境）".to_owned(),
+            pass_ms: std::cell::Cell::new([0.0; 6]),
         };
         me.load_assets();
         me
@@ -3196,11 +3200,13 @@ impl SceneRenderer {
             }
         }
         // v0.81.0：主光方向阴影图（关掉阴影或强度为 0 时跳过整个构建）。
+        let t_shadow = Instant::now();
         let shadow = if rs.shadows && rs.shadow_strength > 0.001 {
             ShadowMap::build(&tris)
         } else {
             None
         };
+        let ms_shadow = t_shadow.elapsed().as_secs_f32() * 1000.0;
         let ctx = RasterCtx {
             w: w as i32,
             h: h as i32,
@@ -3225,6 +3231,7 @@ impl SceneRenderer {
             env_rot: rs.hdri_rot,
             env_exp: rs.hdri_exposure,
         };
+        let t_raster = Instant::now();
         std::thread::scope(|scope| {
             let color_chunks = hdr.chunks_mut(band_rows * (w as usize) * 3);
             let depth_chunks = depth.chunks_mut(band_rows * (w as usize));
@@ -3242,21 +3249,33 @@ impl SceneRenderer {
                 scope.spawn(move || ctx.raster_band(y0, cb, db, nb, ab, gb));
             }
         });
+        let ms_raster = t_raster.elapsed().as_secs_f32() * 1000.0;
         // 3.5) 屏幕空间环境光遮蔽（v0.82.0）：在 HDR 进后处理前乘进去。
+        let t_ssao = Instant::now();
         if rs.ssao && rs.ssao_strength > 0.001 {
             apply_ssao(&mut hdr, &depth, &normals, &ao_w, w, h, rs.ssao_strength);
         }
+        let ms_ssao = t_ssao.elapsed().as_secs_f32() * 1000.0;
         // 3.6) 屏幕空间反射（v0.86.0）：光滑 / 金属表面反射屏幕内可见的场景几何。
+        let t_ssr = Instant::now();
         if rs.ssr && rs.ssr_strength > 0.001 {
             apply_ssr(&mut hdr, &depth, &normals, &gloss, w, h, rs.ssr_strength);
         }
+        let ms_ssr = t_ssr.elapsed().as_secs_f32() * 1000.0;
         // 3.7) 大气雾（v0.87.0）：距离雾 + 指数高度衰减 + 太阳前向散射，只雾化几何像素。
+        let t_fog = Instant::now();
         if rs.fog && rs.fog_density > 0.001 {
             apply_atmosphere_fog(&mut hdr, &depth, w, h, &rs, eye, right, up, fwd, env_active);
         }
+        let ms_fog = t_fog.elapsed().as_secs_f32() * 1000.0;
         // 4) 后处理：曝光 → 泛光 → 暗角 → 色调映射 → sRGB8（v0.80.0）。
         //    v0.85.0：HDRI 启用时背景已预填天空辐射，走 env_bg 分支。
+        let t_post = Instant::now();
         let rgba = post_process_impl(&hdr, &depth, w, h, &self.settings, env_active.is_some());
+        let ms_post = t_post.elapsed().as_secs_f32() * 1000.0;
+        // v0.90.0：分阶段耗时（光栅 / 阴影图 / SSAO / SSR / 大气雾 / 后处理）。
+        self.pass_ms
+            .set([ms_raster, ms_shadow, ms_ssao, ms_ssr, ms_fog, ms_post]);
 
         (rgba, ptris.len() as u32)
     }
@@ -4691,5 +4710,35 @@ mod tests {
         r.settings.render_scale = 0.75;
         let _ = r.paint(&ctx, rect, k.doc.scene(), &k.cam);
         assert_eq!(r.last_size, [300, 225], "0.75 缩放 = 300×225");
+    }
+
+    #[test]
+    fn s93_pass_timings_break_down_real_render_stages() {
+        let src = assets_dir().join("scenes/crystal_slice.scene");
+        let k = crate::kernel_scene::open_for_test(&src).expect("打开真实场景");
+        let cam = k.cam;
+        let mut r = SceneRenderer::new(Some(&assets_dir()));
+        r.settings = RenderSettings::preset(1); // 电影：阴影 / SSAO / SSR / 雾 / 后处理全开
+        r.settings.ibl = false;
+        r.settings.probe = false;
+        r.settings.hdri.clear();
+        let _ = r.render_pixels(k.doc.scene(), &cam, 480, 330);
+        let p = r.pass_ms.get();
+        for (i, name) in ["光栅", "阴影图", "SSAO", "SSR", "大气雾", "后处理"].iter().enumerate() {
+            assert!(p[i] > 0.0, "{name} 阶段应有时耗（p={p:?}）");
+            assert!(p[i] < 5000.0, "{name} 阶段耗时应合理（p={p:?}）");
+        }
+        // 关掉阴影 / SSAO / SSR / 雾：对应阶段归 0，光栅与后处理仍有时耗
+        r.settings.shadows = false;
+        r.settings.ssao = false;
+        r.settings.ssr = false;
+        r.settings.fog = false;
+        let _ = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        let q = r.pass_ms.get();
+        assert!(
+            q[1] < 0.05 && q[2] < 0.05 && q[3] < 0.05 && q[4] < 0.05,
+            "关掉的阶段应≈0：{q:?}"
+        );
+        assert!(q[0] > 0.0 && q[5] > 0.0, "光栅与后处理始终有时耗：{q:?}");
     }
 }
