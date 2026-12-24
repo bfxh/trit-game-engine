@@ -735,7 +735,7 @@ pub fn draw_render_page(
             ui.label(w::dim(
                 theme,
                 &format!(
-                    "上次渲染分阶段（合计 {:.1} ms，不含天空预填 / 场景准备）：光栅 {:.1} · 阴影图 {:.1} · SSAO {:.1} · SSR {:.1} · 大气雾 {:.1} · 后处理 {:.1} ms",
+                    "上次渲染分阶段（合计 {:.1} ms，不含天空预填 / 场景准备；阴影图 0 = 命中缓存 / 未启用）：光栅 {:.1} · 阴影图 {:.1} · SSAO {:.1} · SSR {:.1} · 大气雾 {:.1} · 后处理 {:.1} ms",
                     sum, pass_ms[0], pass_ms[1], pass_ms[2], pass_ms[3], pass_ms[4], pass_ms[5]
                 ),
             ));

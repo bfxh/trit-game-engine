@@ -1393,6 +1393,7 @@ pub fn post_process(
 
 /// v0.85.0：`env_bg = true` 表示背景像素已经预填了 HDRI 天空辐射（`hdr`），
 /// 后处理直接把它当不透明背景做曝光 / 泛光 / 暗角 / 色调映射，不再用渐变背景。
+/// v0.91.0：三大全屏循环（曝光 / 泛光降采样与合成 / 暗角色调映射）按行带多线程；输出与单线程逐字节一致。
 fn post_process_impl(
     hdr: &[f32],
     depth: &[f32],
@@ -1409,145 +1410,208 @@ fn post_process_impl(
     if n == 0 || hdr.len() < n * 3 || depth.len() < n {
         return Vec::new();
     }
+    let n_threads = std::thread::available_parallelism()
+        .map(|v| v.get())
+        .unwrap_or(4)
+        .clamp(1, 8);
+    let bands = n_threads.min(h).max(1);
+    let rows_per = (h + bands - 1) / bands;
     let mut img = vec![[0.0f32; 3]; n];
-    let mut mask = vec![false; n];
-    for y in 0..h {
-        let ty = if h > 1 { y as f32 / (h - 1) as f32 } else { 0.0 };
-        let bg = bg_color(s.bg, ty);
-        for x in 0..w {
-            let i = y * w + x;
-            let geom = depth[i] > 0.0;
-            mask[i] = geom;
-            let mut c = if geom {
-                let o = i * 3;
-                [
-                    hdr[o] * s.exposure,
-                    hdr[o + 1] * s.exposure,
-                    hdr[o + 2] * s.exposure,
-                ]
-            } else if env_bg {
-                let o = i * 3;
-                [
-                    hdr[o] * s.exposure,
-                    hdr[o + 1] * s.exposure,
-                    hdr[o + 2] * s.exposure,
-                ]
-            } else if s.bg != 0 {
-                [bg[0] * s.exposure, bg[1] * s.exposure, bg[2] * s.exposure]
-            } else {
-                [0.0, 0.0, 0.0]
-            };
-            for k in 0..3 {
-                if !c[k].is_finite() {
-                    c[k] = 0.0;
-                }
-                c[k] = c[k].max(0.0);
+    // 1) 曝光 + 背景（mask 等价于 depth[i] > 0，不再单独存 bool 数组）。
+    {
+        let sref = &s;
+        let hdr_in: &[f32] = hdr;
+        let depth_in: &[f32] = depth;
+        std::thread::scope(|scope| {
+            for (bi, chunk) in img.chunks_mut(rows_per * w).enumerate() {
+                let yb = bi * rows_per;
+                let rows = chunk.len() / w;
+                scope.spawn(move || {
+                    for row in 0..rows {
+                        let y = yb + row;
+                        let ty = if h > 1 { y as f32 / (h - 1) as f32 } else { 0.0 };
+                        let bg = bg_color(sref.bg, ty);
+                        for x in 0..w {
+                            let i = y * w + x;
+                            let geom = depth_in[i] > 0.0;
+                            let mut c = if geom {
+                                let o = i * 3;
+                                [
+                                    hdr_in[o] * sref.exposure,
+                                    hdr_in[o + 1] * sref.exposure,
+                                    hdr_in[o + 2] * sref.exposure,
+                                ]
+                            } else if env_bg {
+                                let o = i * 3;
+                                [
+                                    hdr_in[o] * sref.exposure,
+                                    hdr_in[o + 1] * sref.exposure,
+                                    hdr_in[o + 2] * sref.exposure,
+                                ]
+                            } else if sref.bg != 0 {
+                                [bg[0] * sref.exposure, bg[1] * sref.exposure, bg[2] * sref.exposure]
+                            } else {
+                                [0.0, 0.0, 0.0]
+                            };
+                            for k in 0..3 {
+                                if !c[k].is_finite() {
+                                    c[k] = 0.0;
+                                }
+                                c[k] = c[k].max(0.0);
+                            }
+                            chunk[row * w + x] = c;
+                        }
+                    }
+                });
             }
-            img[i] = c;
-        }
+        });
     }
-    // 泛光：只取几何像素超过阈值的部分 → 1/4 分辨率 → 两次盒式模糊 → 双线性叠加。
+    // 2) 泛光：只取几何像素超过阈值的部分 → 1/4 分辨率 → 两次盒式模糊 → 双线性叠加。
     if s.bloom > 0.001 {
         let qw = (w + 3) / 4;
         let qh = (h + 3) / 4;
         if qw > 0 && qh > 0 {
             let mut small = vec![[0.0f32; 3]; qw * qh];
-            for qy in 0..qh {
-                for qx in 0..qw {
-                    let mut acc = [0.0f32; 3];
-                    let mut cnt = 0.0f32;
-                    for by in 0..4 {
-                        let y = qy * 4 + by;
-                        if y >= h {
-                            break;
-                        }
-                        for bx in 0..4 {
-                            let x = qx * 4 + bx;
-                            if x >= w {
-                                break;
-                            }
-                            let i = y * w + x;
-                            if mask[i] {
-                                for k in 0..3 {
-                                    acc[k] += (img[i][k] - s.bloom_threshold).max(0.0);
+            {
+                let sref = &s;
+                let depth_in: &[f32] = depth;
+                let img_in: &[[f32; 3]] = &img;
+                let qbands = n_threads.min(qh).max(1);
+                let qrows = (qh + qbands - 1) / qbands;
+                std::thread::scope(|scope| {
+                    for (bi, chunk) in small.chunks_mut(qrows * qw).enumerate() {
+                        let qy0 = bi * qrows;
+                        let rows = chunk.len() / qw;
+                        scope.spawn(move || {
+                            for row in 0..rows {
+                                let qy = qy0 + row;
+                                for qx in 0..qw {
+                                    let mut acc = [0.0f32; 3];
+                                    let mut cnt = 0.0f32;
+                                    for by in 0..4 {
+                                        let y = qy * 4 + by;
+                                        if y >= h {
+                                            break;
+                                        }
+                                        for bx in 0..4 {
+                                            let x = qx * 4 + bx;
+                                            if x >= w {
+                                                break;
+                                            }
+                                            let i = y * w + x;
+                                            if depth_in[i] > 0.0 {
+                                                for k in 0..3 {
+                                                    acc[k] += (img_in[i][k] - sref.bloom_threshold).max(0.0);
+                                                }
+                                            }
+                                            cnt += 1.0;
+                                        }
+                                    }
+                                    let inv = if cnt > 0.0 { 1.0 / cnt } else { 0.0 };
+                                    chunk[row * qw + qx] =
+                                        [acc[0] * inv, acc[1] * inv, acc[2] * inv];
                                 }
                             }
-                            cnt += 1.0;
-                        }
+                        });
                     }
-                    let inv = if cnt > 0.0 { 1.0 / cnt } else { 0.0 };
-                    small[qy * qw + qx] = [acc[0] * inv, acc[1] * inv, acc[2] * inv];
-                }
+                });
             }
             let mut tmp = vec![[0.0f32; 3]; qw * qh];
             for _ in 0..2 {
                 blur_h(&small, &mut tmp, qw, qh, 3);
                 blur_v(&tmp, &mut small, qw, qh, 3);
             }
-            for y in 0..h {
-                for x in 0..w {
-                    let i = y * w + x;
-                    if !mask[i] && !bg_active {
-                        continue;
-                    }
-                    let fx = (x as f32 + 0.5) / 4.0 - 0.5;
-                    let fy = (y as f32 + 0.5) / 4.0 - 0.5;
-                    let x0 = fx.floor() as i32;
-                    let y0 = fy.floor() as i32;
-                    let tx = fx - x0 as f32;
-                    let ty = fy - y0 as f32;
-                    let g = |ix: i32, iy: i32| -> [f32; 3] {
-                        if ix < 0 || iy < 0 || ix >= qw as i32 || iy >= qh as i32 {
-                            [0.0; 3]
-                        } else {
-                            small[iy as usize * qw + ix as usize]
+            let sref = &s;
+            let depth_in: &[f32] = depth;
+            let small_ref: &[[f32; 3]] = &small;
+            std::thread::scope(|scope| {
+                for (bi, chunk) in img.chunks_mut(rows_per * w).enumerate() {
+                    let yb = bi * rows_per;
+                    let rows = chunk.len() / w;
+                    scope.spawn(move || {
+                        for row in 0..rows {
+                            let y = yb + row;
+                            for x in 0..w {
+                                let i = y * w + x;
+                                if !(depth_in[i] > 0.0) && !bg_active {
+                                    continue;
+                                }
+                                let fx = (x as f32 + 0.5) / 4.0 - 0.5;
+                                let fy = (y as f32 + 0.5) / 4.0 - 0.5;
+                                let ix0 = fx.floor() as i32;
+                                let iy0 = fy.floor() as i32;
+                                let tx = fx - ix0 as f32;
+                                let ty = fy - iy0 as f32;
+                                let g = |ix: i32, iy: i32| -> [f32; 3] {
+                                    if ix < 0 || iy < 0 || ix >= qw as i32 || iy >= qh as i32 {
+                                        [0.0; 3]
+                                    } else {
+                                        small_ref[iy as usize * qw + ix as usize]
+                                    }
+                                };
+                                let c00 = g(ix0, iy0);
+                                let c10 = g(ix0 + 1, iy0);
+                                let c01 = g(ix0, iy0 + 1);
+                                let c11 = g(ix0 + 1, iy0 + 1);
+                                let cell = &mut chunk[row * w + x];
+                                for k in 0..3 {
+                                    let top = c00[k] + (c10[k] - c00[k]) * tx;
+                                    let bot = c01[k] + (c11[k] - c01[k]) * tx;
+                                    cell[k] += (top + (bot - top) * ty) * sref.bloom;
+                                }
+                            }
                         }
-                    };
-                    let c00 = g(x0, y0);
-                    let c10 = g(x0 + 1, y0);
-                    let c01 = g(x0, y0 + 1);
-                    let c11 = g(x0 + 1, y0 + 1);
-                    for k in 0..3 {
-                        let top = c00[k] + (c10[k] - c00[k]) * tx;
-                        let bot = c01[k] + (c11[k] - c01[k]) * tx;
-                        img[i][k] += (top + (bot - top) * ty) * s.bloom;
-                    }
+                    });
                 }
-            }
+            });
         }
     }
-    // 暗角 → 色调映射 → sRGB8。
+    // 3) 暗角 → 色调映射 → sRGB8。
     let mut out = vec![0u8; n * 4];
-    for y in 0..h {
-        for x in 0..w {
-            let i = y * w + x;
-            let opaque = mask[i] || bg_active;
-            if !opaque {
-                continue;
+    {
+        let sref = &s;
+        let depth_in: &[f32] = depth;
+        let img_ref: &[[f32; 3]] = &img;
+        std::thread::scope(|scope| {
+            for (bi, chunk) in out.chunks_mut(rows_per * w * 4).enumerate() {
+                let yb = bi * rows_per;
+                let rows = chunk.len() / (w * 4);
+                scope.spawn(move || {
+                    for row in 0..rows {
+                        let y = yb + row;
+                        for x in 0..w {
+                            let i = y * w + x;
+                            let opaque = depth_in[i] > 0.0 || bg_active;
+                            if !opaque {
+                                continue;
+                            }
+                            let mut c = img_ref[i];
+                            if sref.vignette > 0.0 && w > 1 && h > 1 {
+                                let nx = (x as f32 / (w - 1) as f32) * 2.0 - 1.0;
+                                let ny = (y as f32 / (h - 1) as f32) * 2.0 - 1.0;
+                                let d = ((nx * nx * 0.85 + ny * ny).sqrt() / 1.35).min(1.0);
+                                let f = 1.0 - sref.vignette * d * d;
+                                for k in 0..3 {
+                                    c[k] *= f;
+                                }
+                            }
+                            for k in 0..3 {
+                                c[k] = if sref.tonemap {
+                                    tonemap(c[k])
+                                } else {
+                                    c[k].clamp(0.0, 1.0)
+                                };
+                            }
+                            let o = row * w * 4 + x * 4;
+                            chunk[o] = lin_to_srgb8(c[0]);
+                            chunk[o + 1] = lin_to_srgb8(c[1]);
+                            chunk[o + 2] = lin_to_srgb8(c[2]);
+                            chunk[o + 3] = 255;
+                        }
+                    }
+                });
             }
-            let mut c = img[i];
-            if s.vignette > 0.0 && w > 1 && h > 1 {
-                let nx = (x as f32 / (w - 1) as f32) * 2.0 - 1.0;
-                let ny = (y as f32 / (h - 1) as f32) * 2.0 - 1.0;
-                let d = ((nx * nx * 0.85 + ny * ny).sqrt() / 1.35).min(1.0);
-                let f = 1.0 - s.vignette * d * d;
-                for k in 0..3 {
-                    c[k] *= f;
-                }
-            }
-            for k in 0..3 {
-                c[k] = if s.tonemap {
-                    tonemap(c[k])
-                } else {
-                    c[k].clamp(0.0, 1.0)
-                };
-            }
-            let o = i * 4;
-            out[o] = lin_to_srgb8(c[0]);
-            out[o + 1] = lin_to_srgb8(c[1]);
-            out[o + 2] = lin_to_srgb8(c[2]);
-            out[o + 3] = 255;
-        }
+        });
     }
     out
 }
@@ -2010,6 +2074,26 @@ struct PTri {
     bbox: [i32; 4],
 }
 
+/// v0.91.0：阴影图缓存键——世界三角形顶点坐标 + 三角形数的 FNV-1a（阴影图只依赖这些和固定主光）。
+fn shadow_cache_key(tris: &[RTri]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |v: f32| {
+        for b in v.to_bits().to_le_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    for t in tris {
+        for p in t.p {
+            for v in p {
+                mix(v);
+            }
+        }
+    }
+    h ^= tris.len() as u64;
+    h.wrapping_mul(0x0000_0100_0000_01b3)
+}
+
 /// 主光方向阴影图（v0.81.0）：沿 KEY_DIR 正交投影整个场景，1024² 深度缓冲，
 /// 采样时按法线斜率加 bias 并做 3×3 PCF。纯 CPU，无需 GPU 纹理。
 struct ShadowMap {
@@ -2401,6 +2485,8 @@ pub struct SceneRenderer {
     /// v0.90.0：上次渲染各阶段耗时（ms）：[光栅, 阴影图, SSAO, SSR, 大气雾, 后处理]；
     /// `render_pixels_view` 拿的是 `&self`，所以用 `Cell` 写回；未启用 / 跳过的阶段记 0。
     pub pass_ms: std::cell::Cell<[f32; 6]>,
+    /// v0.91.0：阴影图缓存（键 = 世界三角形顶点指纹；命中时阴影图阶段≈0 ms）。
+    shadow_cache: std::cell::RefCell<Option<(u64, ShadowMap)>>,
 }
 
 impl SceneRenderer {
@@ -2425,6 +2511,7 @@ impl SceneRenderer {
             probe_key: None,
             probe_status: "未启用反射探针（用 HDRI / 程序化环境）".to_owned(),
             pass_ms: std::cell::Cell::new([0.0; 6]),
+            shadow_cache: std::cell::RefCell::new(None),
         };
         me.load_assets();
         me
@@ -3200,9 +3287,20 @@ impl SceneRenderer {
             }
         }
         // v0.81.0：主光方向阴影图（关掉阴影或强度为 0 时跳过整个构建）。
+        // v0.91.0：阴影图只随世界三角形与固定主光变化、与相机无关 → 按三角形指纹缓存复用（命中时 ≈0 ms）。
         let t_shadow = Instant::now();
-        let shadow = if rs.shadows && rs.shadow_strength > 0.001 {
-            ShadowMap::build(&tris)
+        let shadow_enabled = rs.shadows && rs.shadow_strength > 0.001;
+        if shadow_enabled {
+            let key = shadow_cache_key(&tris);
+            let mut cache = self.shadow_cache.borrow_mut();
+            let hit = matches!(cache.as_ref(), Some((k, _)) if *k == key);
+            if !hit {
+                *cache = ShadowMap::build(&tris).map(|sm| (key, sm));
+            }
+        }
+        let shadow_guard = self.shadow_cache.borrow();
+        let shadow: Option<&ShadowMap> = if shadow_enabled {
+            shadow_guard.as_ref().map(|(_, sm)| sm)
         } else {
             None
         };
@@ -3217,7 +3315,7 @@ impl SceneRenderer {
             tris: &ptris,
             mats: &mats,
             texs: &tex_list,
-            shadow: shadow.as_ref(),
+            shadow,
             shadow_strength: rs.shadow_strength,
             shadow_softness: rs.shadow_softness,
             env: shade_env,
@@ -4740,5 +4838,47 @@ mod tests {
             "关掉的阶段应≈0：{q:?}"
         );
         assert!(q[0] > 0.0 && q[5] > 0.0, "光栅与后处理始终有时耗：{q:?}");
+    }
+
+    #[test]
+    fn s94_shadow_map_is_cached_across_cameras_and_rebuilt_when_scene_changes() {
+        let src = assets_dir().join("scenes/crystal_slice.scene");
+        let k = crate::kernel_scene::open_for_test(&src).expect("打开真实场景");
+        let cam = k.cam;
+        let mut r = SceneRenderer::new(Some(&assets_dir()));
+        r.settings = RenderSettings::preset(3);
+        r.settings.ssao = false;
+        r.settings.ssr = false;
+        r.settings.ibl = false;
+        r.settings.fog = false;
+        r.settings.shadows = true;
+        r.settings.shadow_strength = 0.9;
+        // 1) 首次渲染：阴影图需要构建并入缓存
+        let (a, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        let first_shadow = r.pass_ms.get()[1];
+        assert!(first_shadow > 0.0, "首次渲染应构建阴影图（{first_shadow} ms）");
+        assert!(r.shadow_cache.borrow().is_some(), "阴影图应入缓存");
+        // 2) 换相机再渲：阴影图命中缓存（≈0 ms），画面仍有内容
+        let mut cam2 = cam;
+        cam2.yaw += 35.0;
+        cam2.dist *= 1.15;
+        let (b, _) = r.render_pixels(k.doc.scene(), &cam2, 320, 220);
+        let second_shadow = r.pass_ms.get()[1];
+        assert!(second_shadow < 0.05, "换相机不应重建阴影图（{second_shadow} ms）");
+        assert!(a.iter().any(|&v| v != 0) && b.iter().any(|&v| v != 0));
+        // 3) 缓存键不匹配（模拟场景三角形变化）：应重建阴影图
+        r.shadow_cache.borrow_mut().as_mut().unwrap().0 ^= 1;
+        let _ = r.render_pixels(k.doc.scene(), &cam2, 320, 220);
+        let rebuilt = r.pass_ms.get()[1];
+        assert!(rebuilt > 0.0, "键不匹配应重建阴影图（{rebuilt} ms）");
+        // 4) 缓存键对顶点位置敏感、对相同输入稳定
+        let mk = |dx: f32| RTri {
+            p: [[dx, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            n: [[0.0, 0.0, 1.0]; 3],
+            uv: [[0.0, 0.0]; 3],
+            mat: 0,
+        };
+        assert_ne!(shadow_cache_key(&[mk(0.0)]), shadow_cache_key(&[mk(0.5)]));
+        assert_eq!(shadow_cache_key(&[mk(0.0)]), shadow_cache_key(&[mk(0.0)]));
     }
 }

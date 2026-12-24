@@ -5013,3 +5013,12 @@ ender.asset / prefab.source / prefab.base / name / transform → 外观资源 / 
 - **试验（未采纳）**：半分辨率 SSR——2×2 降采样四缓冲 → 调 `apply_ssr`(w/2,h/2) → 半分辨率「反射增量」双线性加回全分辨率 HDR；单测 `s93_ssr_half…` 实测真实场景全分辨率 SSR 只占 6.6 ms（仅水晶正面等少量像素步进），降采样 + 回插固定开销约 4 ms，整体 6.6 → 10.6 ms 反而更慢，已完整回退（未进版本）。
 - **测试**：新增 `s93_pass_timings_break_down_real_render_stages`——preset(1) 电影 + 关 IBL / 探针 / HDRI，480×330 渲染后 6 段均 >0 且 <5000 ms；再关阴影 / SSAO / SSR / 雾，对应阶段 <0.05 ms 而光栅、后处理仍 >0。editor-app 188 passed / 1 ignored，editor-core 47，ui-kit 3，check 0 warning。
 - **产物**：桌面 exe v0.90.0 · 163.3 MB · SHA-256 `DE81022B0C217C5537824667E114FA47630D9D76EA28824F8E75830A13357E35`；dist 0.90.0（目录 / ZIP / Setup.exe）。
+
+
+## §94 v0.91.0：阴影图缓存 + 后处理多线程（按分阶段实测优化）
+
+- **阴影图缓存**：`SceneRenderer.shadow_cache: std::cell::RefCell<Option<(u64, ShadowMap)>>`；`shadow_cache_key(&[RTri]) -> u64` = 所有三角形 `p` 顶点 f32 位模式 + 三角形数的 FNV-1a（阴影图只依赖世界几何 + 固定主光 `KEY_DIR`）。`render_pixels_view`：`shadow_enabled = rs.shadows && rs.shadow_strength > 0.001` → 借 `shadow_cache` 查键，命中复用；未命中 `ShadowMap::build(&tris)` 后写回；随后 `borrow()` 拿 `Option<&ShadowMap>` 传给 `RasterCtx`；`ms_shadow` 由此覆盖构建 + 查找。
+- **后处理多线程**：`post_process_impl` 重写为三段行带并行（`available_parallelism` clamp 1–8）：①曝光 + 背景填充（`mask` 删掉，统一用 `depth[i] > 0.0`）；②泛光：1/4 降采样行带并行（按 `qy` 分带）→ 两次 `blur_h/blur_v`（仍顺序）→ 双线性合成行带并行；③暗角 → ACES → sRGB8 行带并行写 `out`。纯函数、输出与之前逐字节一致。
+- **实拍**：`s94-01-optimized-pipeline.png`（缩放 1.0，滚轮触发第二帧）：HUD 39.8 ms，合计 27.5 ms = 光栅 12.0 · 阴影图 0.0 · SSAO 5.8 · SSR 1.9 · 大气雾 4.1 · 后处理 3.7 ms（v0.90 同参数 52.6 ms / 40.2 ms：阴影图 4.4、后处理 10.9）；`s94-02-optimized-half-scale.png`（缩放 0.5）：HUD 13.0 ms，合计 9.5 ms = 光栅 3.6 · 阴影图 0.0 · SSAO 2.0 · SSR 0.9 · 大气雾 1.1 · 后处理 2.0 ms（原 18.4 ms / 14.9 ms）。冷启动首帧仍建一次阴影图（约 4.4 ms），之后相机变化都命中缓存。
+- **测试**：新增 `s94_shadow_map_is_cached_across_cameras_and_rebuilt_when_scene_changes`：preset(3)+阴影开 320×220，首渲 `pass_ms[1] > 0` 且 `shadow_cache` 非空；`cam2`（yaw +35°、dist ×1.15）再渲 `<0.05 ms`；把缓存键 `^= 1` 再渲重新 `> 0`；`shadow_cache_key` 顶点位移敏感、同输入相等。性能卡文案补「阴影图 0 = 命中缓存 / 未启用」。editor-app 189 passed / 1 ignored，editor-core 47，ui-kit 3，check 0 warning。
+- **产物**：桌面 exe v0.91.0 · 163.3 MB · SHA-256 `8DD5D79DFF26BE789A30DD2F33025AB234440CF679255AD92E90D28B94312632`；dist 0.91.0（目录 / ZIP / Setup.exe）。
