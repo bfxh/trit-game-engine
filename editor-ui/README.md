@@ -4881,3 +4881,28 @@ ender.asset / prefab.source / prefab.base / name / transform → 外观资源 / 
 - 新增单测：`render3d::tests::s86_pcss_softens_penumbra_while_contact_stays_dark`（遮挡板正下方 PCSS < 0.1、远处 > 0.99、边缘扫描半影过渡点数 soft ≥ hard + 2、最大差异 > 0.1）、`render3d::tests::s86_pcss_softness_changes_real_scene_pixels`（真实 crystal_slice 软 0.9 vs 硬 0.0：变化 >20 像素、最大差异 >20、整体不变暗）。`insp_pages::tests::s83_render_settings_presets_and_sanitize` 补默认 / NaN 夹紧 / 指纹断言。
 - 实拍：`shots/s86-01-pcss-soft-shadows.png`（电影预设 + 阴影开 + 软阴影 0.78 + SSAO 开；右栏「阴影」卡完整可见，塔楼阴影边缘明显变柔，32.7 ms · 86 FPS）、`s86-02-pcss-hard-shadows.png`（同一视角软阴影 0.00，边缘锐利，29.0 ms · 87 FPS）。
 - 边界：软阴影只在主光方向阴影上做；每帧重建 1024² 深度图；PCSS 每像素最多 33 次深度读取（16 搜索 + 17 PCF），790×620 约 +3.7 ms；光源尺寸只暴露 0–1 柔和度，不暴露物理角度。
+
+
+## §87 v0.84.0：程序化 IBL 环境光（天空渐变 + 太阳光斑 + 环境反射）
+
+### ① `env_irradiance` / `env_specular`（`render3d.rs`）
+
+- `env_irradiance(n) -> [f32;3]`：`t = n.y×0.5+0.5`；`t<0.5` 在 ground `[0.085,0.080,0.095]` 与 horizon `[0.30,0.24,0.30]` 之间插值，`t≥0.5` 在 horizon 与 zenith `[0.14,0.19,0.36]` 之间插值。
+- `env_specular(dir, roughness) -> [f32;3]`：`dir.y<0` 在 horizon `[0.46,0.33,0.36]` 与 ground `[0.10,0.095,0.11]` 之间插值；`dir.y≥0` 按 `dir.y^0.65` 向 zenith `[0.16,0.22,0.44]` 插值；主光太阳光斑 `lobe = pow(max(dir·normalize(KEY_DIR),0), 6 + (1−roughness)²×150) × (0.35 + 0.65×(1−roughness))`，太阳色 `[1.45,1.32,1.12]`，加到环境色上。
+- `shade()` 新增 `ibl_strength` 参数：
+  - 环境光：`amb = amb × keep + env_irradiance(nn) × s × 0.95`，`s = ibl_strength.clamp(0,2)`，`keep = (1 − 0.65×s.min(1)).max(0)`；`ibl_strength ≤ 0.001` 时 `amb` 保持原固定三光源环境光。
+  - 高光：`refl = reflect(-V, N)` 归一化；`es = env_specular(refl, roughness)`；`f0 = 0.04×(1−metallic) + base×metallic`；Schlick `fres = f0 + (1−f0)×(1−NdV)^5`；`out += es × fres × s × (1 − 0.35×roughness)`。
+- `RasterCtx` 新增 `ibl_strength: f32`（`if rs.ibl { rs.ibl_strength } else { 0.0 }`），`raster_band` 调 `shade(..., self.ibl_strength)`。
+
+### ② `RenderSettings` 与 UI
+
+- 新增 `ibl: bool`（默认 true）、`ibl_strength: f32`（0..=2.0，默认 0.65，NaN 回 0.65）；`key() -> [u32; 13]` 追加 `ibl as u32` 与 `bits(ibl_strength)`；`RenderKey.settings` 扩为 `[u32; 13]`；预设：默认 0.65、电影 0.85、明亮 0.55、干净 0.65。
+- `insp_pages::draw_render_page` 在 SSAO 与 泛光 之间新增「环境光（IBL）」卡：IBL 开 / 关 chip、强度 `drag_value 0.01` 范围 0–2.0、说明文字；顶部说明改为「主光方向阴影（PCSS 软阴影）→ SSAO 环境光遮蔽 → IBL 环境光 → 曝光 → …」。
+- `ui.toml` `[render]` 新增 `ibl` / `ibl_strength`，旧档缺字段经 `#[serde(default)]` 自动默认；`s83_render_settings_roundtrip_and_old_toml_defaults` 过滤行追加 `!l.starts_with("ibl")`。
+
+### ③ 测试 / 实拍
+
+- `cargo test -p editor-core -p ui-kit -p editor-app --offline`：editor-core **47 passed**、ui-kit **3 passed**、editor-app **176 passed / 0 failed / 1 ignored**；`cargo check -p editor-app --tests --offline` 0 warning。版本 `0.84.0`（顶栏 `00.084.0`）。
+- 新增单测：`render3d::tests::s87_env_ibl_gradient_and_sun_lobe`（天顶更蓝、地平更暖、太阳方向光斑明显强于反向、光滑 0.15 的太阳光斑强于粗糙 0.95）、`render3d::tests::s87_ibl_toggle_changes_real_scene_pixels`（真实 crystal_slice 关 / 开 IBL：变化 >50 像素、整体提亮、亮青水晶不减少）。`insp_pages::tests::s83_render_settings_presets_and_sanitize` 补 IBL 默认 / NaN 夹紧 / 指纹。
+- 实拍：`shots/s87-01-ibl-on.png`（电影预设 + PCSS + SSAO + IBL 0.85：地面偏冷蓝更亮、石塔偏暖，右栏「环境光（IBL）」卡完整可见，33.7 ms · 78 FPS）、`s87-02-ibl-off.png`（同一视角 IBL 关：地面 / 石塔回到较暗固定环境光，34.4 ms · 84 FPS）。视口约 6.1 万像素明显变化。
+- 边界：程序化解析环境，不支持外部 HDR 立方体 / HDRI；无局部反射探针与遮挡；SSAO 仍在 IBL 之后乘进 HDR，因此 SSAO 也压 IBL。

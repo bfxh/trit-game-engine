@@ -5,8 +5,8 @@ TRIT 游戏引擎与编辑器工作区（仓库：[`bfxh/trit-game-engine`](http
 - **编辑器本体**：`editor-ui/`（独立 Cargo 工作区，Rust + egui / eframe），当前主产品。
 - **可玩游戏窗口**：`trit-window/`，保留 Crystal Run 垂直切片、权威多人联机与资产作者工具。
 - **资产烘焙**：`trit-cook-lssmj/`，产出运行时 cooked 资产。
-- **桌面可执行文件**：`C:\Users\lbx13\Desktop\引擎编辑器.exe`（v0.83.0；可用 `更新桌面编辑器.cmd` 一键重建并更新）。
-- **当前版本**：`v0.83.0`（见 [`VERSION`](VERSION) 与 [`CHANGELOG.md`](CHANGELOG.md)）。
+- **桌面可执行文件**：`C:\Users\lbx13\Desktop\引擎编辑器.exe`（v0.84.0；可用 `更新桌面编辑器.cmd` 一键重建并更新）。
+- **当前版本**：`v0.84.0`（见 [`VERSION`](VERSION) 与 [`CHANGELOG.md`](CHANGELOG.md)）。
 
 ## 目录结构
 
@@ -19,9 +19,9 @@ TRIT 游戏引擎与编辑器工作区（仓库：[`bfxh/trit-game-engine`](http
 │  ├─ editor-core/            无 UI 纯数据层：工程文档、动画、骨架、glTF
 │  ├─ ui-kit/                 主题 / 液态玻璃 / 控件 / 动效设计系统
 │  ├─ gallery/                UI 展览馆
-│  ├─ shots/                  当前验收截图（v0.83.0 PCSS s86、v0.82.0 SSAO s85、v0.81.0 阴影 s84、v0.80.0 渲染后处理 s83、v0.79.0 地图/素材库 s82）；shots/archive/ 为历史轮次截图
+│  ├─ shots/                  当前验收截图（v0.84.0 IBL s87、v0.83.0 PCSS s86、v0.82.0 SSAO s85、v0.81.0 阴影 s84、v0.80.0 渲染后处理 s83、v0.79.0 地图/素材库 s82）；shots/archive/ 为历史轮次截图
 │  ├─ scripts/                实拍脚本（shot-editor.ps1）与特效库转换脚本（vfx-build/）
-│  └─ README.md               完整开发记录（最新 §86：v0.83.0 PCSS 接触硬化软阴影 / 16 样本遮挡搜索；§85：v0.82.0 SSAO 环境光遮蔽 / 12 样本半球 + 3×3 模糊；§84：v0.81.0 主光方向阴影 / 3×3 PCF；§83：v0.80.0 渲染后处理 / 右栏「渲染」页；§82：v0.79.0 地图生成 / 素材库登记 / .blend 头 / VFX 懒加载）
+│  └─ README.md               完整开发记录（最新 §87：v0.84.0 程序化 IBL 环境光 / 天空渐变 + 太阳光斑；§86：v0.83.0 PCSS 接触硬化软阴影 / 16 样本遮挡搜索；§85：v0.82.0 SSAO 环境光遮蔽 / 12 样本半球 + 3×3 模糊；§84：v0.81.0 主光方向阴影 / 3×3 PCF；§83：v0.80.0 渲染后处理 / 右栏「渲染」页；§82：v0.79.0 地图生成 / 素材库登记 / .blend 头 / VFX 懒加载）
 ├─ trit-window/               游戏窗口 / 联机 / 资产工具（旧 Studio 界面已迁出并归档）
 ├─ trit-cook-lssmj/           资产烘焙工具与导入器
 ├─ assets/                    运行期内容：场景、模型、动画、插件、预制体、视频等
@@ -66,6 +66,7 @@ cargo run -p trit-window
 
 - **场景工作区**：接真实内核 `trit-editor::SceneDocument` / `trit-scene`，支持实体增删改、撤销重做、保存、内容拆分、舞台模型替换、插件与预制体。
 - **渲染后处理（v0.80.0）**：场景视口走线性 HDR 软件光栅化 + 后处理（曝光 / 泛光 / 暗角 / ACES 色调映射 / 透明·暮色·夜空背景），右栏第 5 页「渲染」提供 4 个预设与实时参数，随 `ui.toml` 落盘。
+- **IBL 环境光（v0.84.0）**：程序化天空环境光（地面反弹 / 暮色地平 / 蓝天顶 + 主光太阳光斑）；漫反射接环境辐照，高光按粗糙度采样环境反射 × Fresnel；右栏「渲染」页新增「环境光（IBL）」卡（开 / 关 + 强度 0–2.0），参数进渲染缓存指纹并随 `ui.toml` 落盘。
 - **PCSS 接触硬化软阴影（v0.83.0）**：主光阴影从固定 3×3 PCF 升级为 PCSS（16 样本 Vogel 盘遮挡搜索 + 自适应半径 PCF）；`shadow_softness` 0–1 控制光源角半径（0 = 锐利 3×3 PCF），靠近遮挡物锐、越远越柔；右栏「阴影」卡新增「软阴影」滑块，参数进渲染缓存指纹并随 `ui.toml` 落盘。
 - **环境光遮蔽（v0.82.0）**：屏幕空间 SSAO（`apply_ssao`）——全分辨率深度 + 视空间法线缓冲，每像素 12 个半球样本 + 3×3 盒式模糊，半径随深度 `(z×0.018).clamp(150,1600) mm`，按非自发光权重乘进 HDR（发光水晶不受影响）；右栏「渲染」页新增「环境光遮蔽（SSAO）」卡（开 / 关 + 强度 0–1.0），参数进渲染缓存指纹并随 `ui.toml` 落盘。
 - **实时阴影（v0.81.0）**：主光方向光 1024² 正交深度图 + 斜率 bias + 3×3 PCF 软阴影，只压主光直射（漫反射 / 高光），环境光与补光不动；右栏「渲染」页新增「阴影」卡（开 / 关 + 强度 0–1.0），阴影开关与强度进入渲染缓存指纹并随 `ui.toml` 落盘。
@@ -87,11 +88,11 @@ cargo run -p trit-window
 pwsh -File scripts\update-desktop.ps1
 # 或直接双击项目根的 更新桌面编辑器.cmd
 
-# 生成完整发布包：dist\TRIT-Editor-0.83.0-windows-x64\ + ZIP + 单文件 Setup.exe（内置 FFmpeg）
+# 生成完整发布包：dist\TRIT-Editor-0.84.0-windows-x64\ + ZIP + 单文件 Setup.exe（内置 FFmpeg）
 pwsh -File scripts\package-editor.ps1
 ```
 
-- 单文件 `dist\TRIT-Editor-0.83.0-Setup.exe`：双击安装到 `%LOCALAPPDATA%\Programs\TRIT Editor`，创建桌面与开始菜单快捷方式，附带卸载脚本；安装后首次启动自动找到 `tools\ffmpeg.exe`。
+- 单文件 `dist\TRIT-Editor-0.84.0-Setup.exe`：双击安装到 `%LOCALAPPDATA%\Programs\TRIT Editor`，创建桌面与开始菜单快捷方式，附带卸载脚本；安装后首次启动自动找到 `tools\ffmpeg.exe`。
 - 也可解压 ZIP 后双击 `安装引擎编辑器.cmd`，或直接运行 `引擎编辑器.exe`。
 - 脚本在资源管理器双击启动（无终端环境变量）时会自动补齐本机 `D:\cargo-home` / `E:\cargo-target\trit-editor-ui` / 工具链默认值。
 
@@ -100,7 +101,7 @@ pwsh -File scripts\package-editor.ps1
 ```powershell
 cd editor-ui
 cargo check -p editor-app --tests --offline   # 0 warning
-cargo test  -p editor-app --offline           # 174 passed / 1 ignored（v0.83.0 基线）
+cargo test  -p editor-app --offline           # 176 passed / 1 ignored（v0.84.0 基线）
 cargo build -p editor-app --release --offline
 ```
 
@@ -108,9 +109,9 @@ cargo build -p editor-app --release --offline
 
 ## 文档
 
-- [`editor-ui/README.md`](editor-ui/README.md)：编辑器完整开发记录（§1–§86）。
-- [`CHANGELOG.md`](CHANGELOG.md)：版本更新日志（当前 v0.83.0：PCSS 接触硬化软阴影；v0.82.0：SSAO 环境光遮蔽 / 12 样本半球 + 3×3 模糊；v0.81.0：主光方向阴影 / 3×3 PCF；v0.80.0：渲染后处理管线 / 右栏「渲染」页；v0.79.0：地图生成 / 素材库路径登记 / .blend 头 / VFX 懒加载）。
+- [`editor-ui/README.md`](editor-ui/README.md)：编辑器完整开发记录（§1–§87）。
+- [`CHANGELOG.md`](CHANGELOG.md)：版本更新日志（当前 v0.84.0：程序化 IBL 环境光；v0.83.0：PCSS 接触硬化软阴影；v0.82.0：SSAO 环境光遮蔽 / 12 样本半球 + 3×3 模糊；v0.81.0：主光方向阴影 / 3×3 PCF；v0.80.0：渲染后处理管线 / 右栏「渲染」页；v0.79.0：地图生成 / 素材库路径登记 / .blend 头 / VFX 懒加载）。
 - [`docs/PERF-v0.74.0.md`](docs/PERF-v0.74.0.md)：v0.74.0 性能与体积实测报告。
-- [`editor-ui/shots/`](editor-ui/shots)：当前验收截图（`s86-*.png` + `s85-*.png` + `s84-*.png` + `s83-*.png` + `s82-*.png` 等，历史截图归档在 `shots/archive/`）；历史截图在 `editor-ui/shots/archive/`。
+- [`editor-ui/shots/`](editor-ui/shots)：当前验收截图（`s87-*.png` + `s86-*.png` + `s85-*.png` + `s84-*.png` + `s83-*.png` + `s82-*.png` 等，历史截图归档在 `shots/archive/`）；历史截图在 `editor-ui/shots/archive/`。
 - [`docs/LEGACY-trit-window.md`](docs/LEGACY-trit-window.md)：旧版可玩窗口 / 旧 Studio / 联机与资产链路说明（历史）。
 - [`docs/GUI_LIQUID_GLASS_PLAN.md`](docs/GUI_LIQUID_GLASS_PLAN.md)：旧 Liquid Glass 计划与校正记录（历史）。

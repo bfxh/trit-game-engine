@@ -1,6 +1,17 @@
 # 更新日志
 # 更新日志
 
+## v0.84.0 — 2026-12-24
+
+### 第 87 轮：程序化 IBL 环境光（天空渐变 + 太阳光斑 + 环境反射）
+- **程序化 IBL**（`editor-app/src/render3d.rs` 新增 `env_irradiance(n)` / `env_specular(dir, roughness)`）：
+  - 漫反射环境辐照：按法线 y 方向在「地面反弹 [0.085,0.080,0.095] / 暮色地平 [0.30,0.24,0.30] / 蓝天顶 [0.14,0.19,0.36]」之间插值；`shade()` 用 IBL 辐照替换大部分原固定环境光（`amb = amb×keep + irr×s×0.95`，`keep = 1 − 0.65×min(s,1)`），天顶偏冷蓝、侧面偏暖紫、朝下更暗。
+  - 高光环境反射：按反射向量在「地面 / 暮色地平 [0.46,0.33,0.36] / 蓝天顶 [0.16,0.22,0.44]」之间取色，再叠加主光太阳光斑（`lobe = pow(max(dir·ld,0), 6 + (1−roughness)²×150) × (0.35 + 0.65×(1−roughness))`，太阳色 `[1.45,1.32,1.12]`）；`shade()` 用 `f0 = mix(0.04, base, metallic)` 的 Schlick Fresnel 与 `(1 − 0.35×roughness)` 粗糙度衰减加到 HDR。光滑水晶（roughness 0.18）得到集中高光，粗糙地面 / 石塔得到宽而柔的环境泛光，掠射角有 Fresnel 提亮。
+- **`RenderSettings` 扩展**：新增 `ibl: bool`（默认 `true`）、`ibl_strength: f32`（0..=2.0，默认 0.65，NaN 回 0.65；0 = 回到固定环境光）；`key() -> [u32; 13]`、`RenderKey.settings` 扩为 `[u32; 13]`；预设：默认 0.65、电影 0.85、明亮 0.55、干净 0.65。`RasterCtx` / `shade` 透传 `ibl_strength`（关掉时传 0）；`ui.toml` `[render]` 新增 `ibl` / `ibl_strength`，旧档缺字段自动默认。
+- **右栏「渲染」页新增「环境光（IBL）」卡**（位于 SSAO 与 泛光（Bloom）之间）：IBL 开 / 关 chip、强度 `drag_value 0.01`（0–2.0）、说明；顶部说明更新为「主光方向阴影（PCSS 软阴影）→ SSAO 环境光遮蔽 → IBL 环境光 → 曝光 → 泛光 → 暗角 → ACES 色调映射 → sRGB」。
+- **验收**：`cargo test -p editor-core -p ui-kit -p editor-app --offline`：editor-core **47 passed**、ui-kit **3 passed**、editor-app **176 passed / 0 failed / 1 ignored**；`cargo check -p editor-app --tests --offline` 0 warning。新增单测：`render3d::tests::s87_env_ibl_gradient_and_sun_lobe`（天顶比地面更蓝、地平比天顶暖、对准主光反射出现明显太阳光斑且光滑表面比粗糙更集中）、`render3d::tests::s87_ibl_toggle_changes_real_scene_pixels`（真实 crystal_slice 开关 IBL：像素变化 >50、整体提亮 / 染色、亮青水晶不被吃掉）；`insp_pages::tests::s83_render_settings_presets_and_sanitize` 补 IBL 默认 / 夹紧 / 指纹；`persist` 测试过滤 `ibl` 行。实拍 `shots/s87-01-ibl-on.png`（IBL 开 · 强度 0.85，地面更亮偏冷蓝、石塔偏暖，33.7 ms · 78 FPS）、`s87-02-ibl-off.png`（同一视角 IBL 关，地面与石塔回暗，34.4 ms · 84 FPS）。开关 IBL 视口约 6.1 万像素发生明显变化（>12 色阶），差异显著。
+- **边界**：IBL 为程序化解析环境（非 HDR 立方体贴图），不能导入外部 HDRI；只有天空渐变 + 一盏主光太阳光斑，无遮挡 / 局部探针；与 SSAO 独立（SSAO 乘在最终 HDR 上，也压 IBL）。
+
 ## v0.83.0 — 2026-12-24
 
 ### 第 86 轮：PCSS 接触硬化软阴影（16 样本遮挡搜索 + 自适应半径 PCF）

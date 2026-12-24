@@ -616,6 +616,10 @@ pub struct RenderSettings {
     pub ssao: bool,
     /// SSAO 强度（0..=1.0，默认 0.65；按像素环境光权重暗化，自发光不受影响）。
     pub ssao_strength: f32,
+    /// 程序化 IBL 环境光（v0.84.0，默认开：天空渐变 + 太阳光斑 + 地面反弹）。
+    pub ibl: bool,
+    /// IBL 强度（0..=2.0，默认 0.65；0 = 关，只留原固定三光源环境光）。
+    pub ibl_strength: f32,
 }
 
 impl Default for RenderSettings {
@@ -632,6 +636,8 @@ impl Default for RenderSettings {
             shadow_softness: 0.55,
             ssao: true,
             ssao_strength: 0.65,
+            ibl: true,
+            ibl_strength: 0.65,
         }
     }
 }
@@ -653,11 +659,12 @@ impl RenderSettings {
         self.shadow_strength = f(self.shadow_strength, 0.0, 1.0, 0.78);
         self.shadow_softness = f(self.shadow_softness, 0.0, 1.0, 0.55);
         self.ssao_strength = f(self.ssao_strength, 0.0, 1.0, 0.65);
+        self.ibl_strength = f(self.ibl_strength, 0.0, 2.0, 0.65);
         self
     }
 
     /// 进缓存键用的整数指纹（f32 用位模式，+0.0 归一）。
-    pub fn key(self) -> [u32; 11] {
+    pub fn key(self) -> [u32; 13] {
         let s = self.sanitized();
         let bits = |v: f32| if v == 0.0 { 0 } else { v.to_bits() };
         [
@@ -672,6 +679,8 @@ impl RenderSettings {
             bits(s.shadow_softness),
             s.ssao as u32,
             bits(s.ssao_strength),
+            s.ibl as u32,
+            bits(s.ibl_strength),
         ]
     }
 
@@ -692,6 +701,8 @@ impl RenderSettings {
                 shadow_softness: 0.78,
                 ssao: true,
                 ssao_strength: 0.80,
+                ibl: true,
+                ibl_strength: 0.85,
             },
             2 => Self {
                 exposure: 1.45,
@@ -705,6 +716,8 @@ impl RenderSettings {
                 shadow_softness: 0.45,
                 ssao: true,
                 ssao_strength: 0.45,
+                ibl: true,
+                ibl_strength: 0.55,
             },
             3 => Self {
                 exposure: 1.0,
@@ -718,6 +731,8 @@ impl RenderSettings {
                 shadow_softness: 0.55,
                 ssao: true,
                 ssao_strength: 0.65,
+                ibl: true,
+                ibl_strength: 0.65,
             },
             _ => Self::default(),
         }
@@ -1114,7 +1129,7 @@ struct RenderKey {
     cam: [u32; 6],
     sig: u64,
     /// v0.80.0：渲染设置指纹（改曝光 / 泛光 / 背景 / 阴影 / SSAO 等要重渲）。
-    settings: [u32; 11],
+    settings: [u32; 13],
 }
 
 #[derive(Clone)]
@@ -1882,6 +1897,7 @@ impl SceneRenderer {
             shadow: shadow.as_ref(),
             shadow_strength: rs.shadow_strength,
             shadow_softness: rs.shadow_softness,
+            ibl_strength: if rs.ibl { rs.ibl_strength } else { 0.0 },
         };
         std::thread::scope(|scope| {
             let color_chunks = hdr.chunks_mut(band_rows * (w as usize) * 3);
@@ -1969,6 +1985,7 @@ struct RasterCtx<'a> {
     shadow: Option<&'a ShadowMap>,
     shadow_strength: f32,
     shadow_softness: f32,
+    ibl_strength: f32,
 }
 
 impl RasterCtx<'_> {
@@ -2040,6 +2057,7 @@ impl RasterCtx<'_> {
                         self.shadow,
                         self.shadow_strength,
                         self.shadow_softness,
+                        self.ibl_strength,
                     );
                     let o = px as usize * 3;
                     crow[o] = col[0].clamp(0.0, 64.0);
@@ -2062,6 +2080,63 @@ impl RasterCtx<'_> {
 
 #[inline]
 #[allow(clippy::too_many_arguments)]
+/// 程序化 IBL 环境辐照（线性空间）：按法线方向在「地面反弹 / 暮色地平 / 蓝天顶」之间插值。
+fn env_irradiance(n: [f32; 3]) -> [f32; 3] {
+    let t = (n[1].clamp(-1.0, 1.0) * 0.5 + 0.5).clamp(0.0, 1.0);
+    let ground = [0.085, 0.080, 0.095];
+    let horizon = [0.30, 0.24, 0.30];
+    let zenith = [0.14, 0.19, 0.36];
+    let lerp3 = |a: [f32; 3], b: [f32; 3], k: f32| -> [f32; 3] {
+        [
+            a[0] + (b[0] - a[0]) * k,
+            a[1] + (b[1] - a[1]) * k,
+            a[2] + (b[2] - a[2]) * k,
+        ]
+    };
+    if t < 0.5 {
+        lerp3(ground, horizon, t * 2.0)
+    } else {
+        lerp3(horizon, zenith, (t - 0.5) * 2.0)
+    }
+}
+
+/// 程序化 IBL 环境反射：天空渐变 + 主光太阳光斑；粗糙度越高光斑越宽越弱。
+fn env_specular(dir: [f32; 3], roughness: f32) -> [f32; 3] {
+    let y = dir[1].clamp(-1.0, 1.0);
+    let ground = [0.10, 0.095, 0.11];
+    let horizon = [0.46, 0.33, 0.36];
+    let zenith = [0.16, 0.22, 0.44];
+    let base = if y < 0.0 {
+        let k = (-y).clamp(0.0, 1.0);
+        [
+            horizon[0] + (ground[0] - horizon[0]) * k,
+            horizon[1] + (ground[1] - horizon[1]) * k,
+            horizon[2] + (ground[2] - horizon[2]) * k,
+        ]
+    } else {
+        let k = y.powf(0.65);
+        [
+            horizon[0] + (zenith[0] - horizon[0]) * k,
+            horizon[1] + (zenith[1] - horizon[1]) * k,
+            horizon[2] + (zenith[2] - horizon[2]) * k,
+        ]
+    };
+    let l = (KEY_DIR[0] * KEY_DIR[0] + KEY_DIR[1] * KEY_DIR[1] + KEY_DIR[2] * KEY_DIR[2])
+        .sqrt()
+        .max(1e-6);
+    let ld = [KEY_DIR[0] / l, KEY_DIR[1] / l, KEY_DIR[2] / l];
+    let s = (dir[0] * ld[0] + dir[1] * ld[1] + dir[2] * ld[2]).max(0.0);
+    let ro = roughness.clamp(0.0, 1.0);
+    let exp = 6.0 + (1.0 - ro).powi(2) * 150.0;
+    let lobe = s.powf(exp) * (0.35 + 0.65 * (1.0 - ro));
+    let sun = [1.45, 1.32, 1.12];
+    [
+        base[0] + sun[0] * lobe,
+        base[1] + sun[1] * lobe,
+        base[2] + sun[2] * lobe,
+    ]
+}
+
 fn shade(
     mat: &MatLite,
     tex: Option<&TexImage>,
@@ -2072,6 +2147,7 @@ fn shade(
     shadow: Option<&ShadowMap>,
     shadow_strength: f32,
     shadow_softness: f32,
+    ibl_strength: f32,
 ) -> ([f32; 3], f32) {
     let nl = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
     let nn = [n[0] / nl, n[1] / nl, n[2] / nl];
@@ -2093,7 +2169,16 @@ fn shade(
     let df = (nn[0] * FILL_DIR[0] + nn[1] * FILL_DIR[1] + nn[2] * FILL_DIR[2]).max(0.0);
     let db = (nn[0] * BACK_DIR[0] + nn[1] * BACK_DIR[1] + nn[2] * BACK_DIR[2]).max(0.0);
     let g = 0.5 - 0.5 * nn[1];
-    let amb = [0.27 + 0.05 * g, 0.265 + 0.04 * g, 0.26 + 0.03 * g];
+    let mut amb = [0.27 + 0.05 * g, 0.265 + 0.04 * g, 0.26 + 0.03 * g];
+    // v0.84.0：IBL 环境光——用程序化天空辐照替换大部分固定环境光（强度 0 = 原固定环境光）。
+    if ibl_strength > 0.001 {
+        let s_ibl = ibl_strength.clamp(0.0, 2.0);
+        let irr = env_irradiance(nn);
+        let keep = (1.0 - 0.65 * s_ibl.min(1.0)).max(0.0);
+        for k in 0..3 {
+            amb[k] = amb[k] * keep + irr[k] * s_ibl * 0.95;
+        }
+    }
 
     let mut out = [0.0f32; 3];
     for k in 0..3 {
@@ -2119,6 +2204,28 @@ fn shade(
     let spec = ndh.powf(shin) * dk * (0.10 + mat.metallic * 0.70) * 0.9;
     for k in 0..3 {
         out[k] += spec * KEY_COL[k];
+    }
+    // v0.84.0：IBL 高光——按粗糙度采样程序化环境反射（天空渐变 + 太阳光斑）× Fresnel。
+    if ibl_strength > 0.001 {
+        let s_ibl = ibl_strength.clamp(0.0, 2.0);
+        let vn = [vx / vl, vy / vl, vz / vl];
+        let ndv = (nn[0] * vn[0] + nn[1] * vn[1] + nn[2] * vn[2]).clamp(0.0, 1.0);
+        let mut refl = [
+            2.0 * ndv * nn[0] - vn[0],
+            2.0 * ndv * nn[1] - vn[1],
+            2.0 * ndv * nn[2] - vn[2],
+        ];
+        let rl = (refl[0] * refl[0] + refl[1] * refl[1] + refl[2] * refl[2]).sqrt().max(1e-6);
+        refl = [refl[0] / rl, refl[1] / rl, refl[2] / rl];
+        let ro = mat.roughness.clamp(0.0, 1.0);
+        let es = env_specular(refl, ro);
+        let fres_pow = (1.0 - ndv).powi(5);
+        let rough_keep = 1.0 - 0.35 * ro;
+        for k in 0..3 {
+            let f0 = 0.04 * (1.0 - mat.metallic.clamp(0.0, 1.0)) + base[k] * mat.metallic.clamp(0.0, 1.0);
+            let fres = f0 + (1.0 - f0) * fres_pow;
+            out[k] += es[k] * fres * s_ibl * rough_keep;
+        }
     }
     // SSAO 权重：自发光占总亮度的比例越高，遮蔽影响越小（发光水晶保持亮）。
     let mut em_lum = 0.0f32;
@@ -2539,6 +2646,74 @@ mod tests {
         assert!(max_diff > 20, "软硬阴影边缘应有可见差异，实际 {max_diff}");
         // 半影把阴影边缘的亮面透出来，整体不应变暗
         assert!(sum_soft >= sum_hard.saturating_sub(sum_hard / 100));
+    }
+
+    #[test]
+    fn s87_env_ibl_gradient_and_sun_lobe() {
+        // 天顶偏蓝、地面反弹更暗；地平线偏暖。
+        let sky = env_irradiance([0.0, 1.0, 0.0]);
+        let ground = env_irradiance([0.0, -1.0, 0.0]);
+        let horizon = env_irradiance([0.0, 0.0, 0.0]);
+        assert!(sky[2] > ground[2] + 0.15, "天顶应比地面更蓝：{sky:?} vs {ground:?}");
+        assert!(horizon[0] > sky[0] * 1.4, "地平应比天顶偏暖：{horizon:?} vs {sky:?}");
+        assert!(sky[1] > ground[1] && sky[0] > ground[0]);
+        // 太阳光斑：反射方向对准主光时明显更亮，光滑表面比粗糙表面更集中。
+        let l = (KEY_DIR[0] * KEY_DIR[0] + KEY_DIR[1] * KEY_DIR[1] + KEY_DIR[2] * KEY_DIR[2]).sqrt();
+        let ld = [KEY_DIR[0] / l, KEY_DIR[1] / l, KEY_DIR[2] / l];
+        let toward = env_specular(ld, 0.15);
+        let away = env_specular([-ld[0], -ld[1], -ld[2]], 0.15);
+        assert!(toward[0] > away[0] + 0.7, "对准太阳的反射应有明显光斑：{toward:?} vs {away:?}");
+        let toward_rough = env_specular(ld, 0.95);
+        assert!(
+            toward[0] - toward_rough[0] > 0.5,
+            "光滑表面太阳光斑应比粗糙表面更集中：{toward:?} vs {toward_rough:?}"
+        );
+    }
+
+    #[test]
+    fn s87_ibl_toggle_changes_real_scene_pixels() {
+        let src = assets_dir().join("scenes/crystal_slice.scene");
+        let k = crate::kernel_scene::open_for_test(&src).expect("打开真实场景");
+        let mut r = SceneRenderer::new(Some(&assets_dir()));
+        let mut cam = k.cam;
+        cam.dist = 18_000.0;
+        r.settings = crate::render3d::RenderSettings::preset(3);
+        r.settings.shadows = false;
+        r.settings.ssao = false;
+        r.settings.ibl = false;
+        let (off, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        r.settings.ibl = true;
+        r.settings.ibl_strength = 1.0;
+        let (on, _) = r.render_pixels(k.doc.scene(), &cam, 320, 220);
+        let mut changed = 0usize;
+        let mut sum_off = 0u64;
+        let mut sum_on = 0u64;
+        let mut cyan_off = 0usize;
+        let mut cyan_on = 0usize;
+        for (a, b) in off.chunks_exact(4).zip(on.chunks_exact(4)) {
+            if a[3] == 0 && b[3] == 0 {
+                continue;
+            }
+            let da = a[0] as i32 + a[1] as i32 + a[2] as i32;
+            let db = b[0] as i32 + b[1] as i32 + b[2] as i32;
+            if (da - db).abs() > 6 {
+                changed += 1;
+            }
+            sum_off += da.max(0) as u64;
+            sum_on += db.max(0) as u64;
+            if a[2] > 180 && a[1] > 150 && a[0] < 190 {
+                cyan_off += 1;
+            }
+            if b[2] > 180 && b[1] > 150 && b[0] < 190 {
+                cyan_on += 1;
+            }
+        }
+        assert!(changed > 50, "开关 IBL 后应有明显像素变化，实际 {changed}");
+        assert!(sum_on > sum_off, "IBL 环境光应整体提亮 / 染色场景：{sum_off} -> {sum_on}");
+        assert!(
+            cyan_on + 3 >= cyan_off,
+            "亮青水晶像素不应被 IBL 吃掉：{cyan_off} -> {cyan_on}"
+        );
     }
 
 }
