@@ -1,6 +1,21 @@
 # 编辑器验收截图
 
-- 当前版本（§73 实时着色器）：本目录下的 `s73-*.png`（7 张）
+- 当前版本（v0.74.0 发布 / 真机回归 / 视频导出）：`s74-*.png`（14 张，均使用隔离 `EDITOR_DATA_DIR` 重拍）
+  - `s74-01-base.png`：默认特效页（火焰选中 · 斜视 18°/24° · 2537 套特效 · FPS 60）
+  - `s74-02-blank-click.png`：点击视口空白不误选、不触发特效
+  - `s74-03-space-pan.png`：空格+左键拖动平移视角（角度不变、右栏位置仍 0,0）
+  - `s74-04-middle-pan.png`：中键拖动平移视角（角度不变、无 Gizmo 误拖）
+  - `s74-05-right-rotate.png`：右键拖动旋转视角（-18°/48°，无右键菜单弹出）
+  - `s74-06-effect-move.png`：拖动特效本体（Toast 报 X +0.07 m · Z -0.11 m，进入图层面板）
+  - `s74-07-effect-scale.png`：拖缩放手柄放大到 ×2.40（Toast + 右栏摘要同步）
+  - `s74-08-effect-rotate.png`：拖旋转手柄旋转 +17°（Toast + 右栏摘要同步）
+  - `s74-09-content-split.png`：点击「拆分为 8 个图层」后时间线出现 8 个独立片段
+  - `s74-10-timeline-scrub.png`：拖动时间线刻度尺移动播放头
+  - `s74-11-export-panel.png`：导出面板（MP4/WebM、分辨率、码率、FFmpeg 自动检测）
+  - `s74-12-export-mp4.png`：界面导出 MP4 完成（1920×1080 · 6 帧 · 12 fps · 8.0 Mbps · 0.5 MB）
+  - `s74-13-export-webm.png`：界面导出 WebM 完成（1280×720 · 4 帧 · 12 fps · 4.0 Mbps · 0.1 MB）
+  - `s74-14-scroll120.png`：特效库滚轮 120 格后正常滚动到后段条目（FPS 60 / 内存 128 MB）
+- 上一版本（§73 实时着色器）：`s73-*.png`（7 张）
   - `s73-shield.png`：默认打开「相位护盾」着色器分类
   - `s73-portal2.png`：「传送门」实时渲染 + 右栏参数卡展开
   - `s73-solar.png`：「日冕爆发」

@@ -51,11 +51,12 @@ fn win_size() -> [f32; 2] {
 }
 
 fn main() -> eframe::Result<()> {
+    let t_boot = std::time::Instant::now();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(win_size())
             .with_min_inner_size([1100.0, 680.0])
-            .with_title("引擎编辑器"),
+            .with_title(format!("TRIT 引擎编辑器 v{}", env!("CARGO_PKG_VERSION"))),
         ..Default::default()
     };
 
@@ -71,6 +72,12 @@ fn main() -> eframe::Result<()> {
             // 实时着色器特效（GLSL）的 GL 程序缓存 / 回调状态
             shader_fx::install(&cc.egui_ctx);
             let mut app = EditorApp::new(theme);
+            if std::env::var("TRIT_PERF_LOG").map_or(false, |v| v == "1") {
+                eprintln!(
+                    "[perf] EditorApp::new 完成（总启动 {:.1} ms）",
+                    t_boot.elapsed().as_secs_f64() * 1000.0
+                );
+            }
             // 第五轮：先还原上次的偏好（ui.toml）与工程（project.toml，开发钩子启动时不恢复），再套 env 钩子
             persist::restore_session(&mut app);
             // 开发便利：无头截图 / 演示时可以直接从某个状态启动。

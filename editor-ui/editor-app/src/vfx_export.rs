@@ -9,15 +9,156 @@
 //! 不依赖截图工具 / 外部命令；GIF 编码用 `gif` crate，PNG 用 `image`（都已在 Cargo.toml 里）。
 
 use eframe::egui;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
 
-/// 导出格式：0 只出 GIF 动图 · 1 只出 PNG 序列帧 · 2 两个都要。
+/// 导出格式：0 只出 GIF 动图 · 1 只出 PNG 序列帧 · 2 GIF+PNG · 3 MP4 视频 · 4 WebM 视频。
 pub fn format_name(f: u8) -> &'static str {
     match f {
         1 => "PNG 序列帧",
         2 => "GIF + PNG",
+        3 => "MP4 视频",
+        4 => "WebM 视频",
         _ => "GIF 动图",
     }
+}
+
+/// 第 74 轮：视频格式（MP4 / WebM）共用 FFmpeg 管道编码。
+pub fn is_video_format(f: u8) -> bool {
+    f == 3 || f == 4
+}
+
+pub fn video_ext(f: u8) -> &'static str {
+    if f == 4 {
+        "webm"
+    } else {
+        "mp4"
+    }
+}
+
+/// 视频分辨率预设；0 = 视口原始尺寸（再乘尺寸倍数）。
+pub fn res_name(r: u8) -> &'static str {
+    match r {
+        1 => "1080p",
+        2 => "720p",
+        3 => "竖屏 1080",
+        4 => "方形 1080",
+        _ => "视口原尺寸",
+    }
+}
+
+pub fn res_dims(r: u8) -> Option<(usize, usize)> {
+    match r {
+        1 => Some((1920, 1080)),
+        2 => Some((1280, 720)),
+        3 => Some((1080, 1920)),
+        4 => Some((1080, 1080)),
+        _ => None,
+    }
+}
+
+/// 分辨率预设对应的画幅编号（0 原始 / 1 16:9 / 2 9:16 / 3 1:1）。
+pub fn res_aspect(r: u8) -> u8 {
+    match r {
+        1 | 2 => 1,
+        3 => 2,
+        4 => 3,
+        _ => 0,
+    }
+}
+
+/// 在候选路径 / PATH 里找 ffmpeg 可执行文件（不启动进程，UI 每帧调用也安全）。
+pub fn find_ffmpeg(custom: &str) -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    let custom = custom.trim();
+    if !custom.is_empty() {
+        let p = PathBuf::from(custom);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(v) = std::env::var_os("TRIT_FFMPEG") {
+        let p = PathBuf::from(v);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for cand in [
+                dir.join(exe_name),
+                dir.join("ffmpeg").join(exe_name),
+                dir.join("tools").join(exe_name),
+            ] {
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let cand = dir.join(exe_name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+/// 拼 FFmpeg 参数（纯函数，便于单测）：从 stdin 读 rgb24 原始帧，输出 H.264 MP4 或 VP9 WebM。
+pub fn ffmpeg_args(
+    format: u8,
+    w: usize,
+    h: usize,
+    fps: u32,
+    bitrate_kbps: u32,
+    out: &Path,
+) -> Vec<String> {
+    let br = VfxExportCfg::clamp_bitrate(bitrate_kbps);
+    let mut a: Vec<String> = vec![
+        "-y".into(),
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-nostats".into(),
+        "-f".into(),
+        "rawvideo".into(),
+        "-pix_fmt".into(),
+        "rgb24".into(),
+        "-s".into(),
+        format!("{w}x{h}"),
+        "-r".into(),
+        fps.max(1).to_string(),
+        "-i".into(),
+        "pipe:0".into(),
+        "-an".into(),
+    ];
+    let bstr = format!("{br}k");
+    let max = format!("{}k", br.saturating_mul(2));
+    if format == 4 {
+        a.extend(
+            [
+                "-c:v", "libvpx-vp9", "-deadline", "good", "-cpu-used", "2", "-row-mt", "1",
+                "-pix_fmt", "yuv420p", "-b:v", &bstr, "-maxrate", &bstr, "-bufsize", &max,
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+    } else {
+        a.extend(
+            [
+                "-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p", "-b:v", &bstr,
+                "-maxrate", &bstr, "-bufsize", &max, "-movflags", "+faststart",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+    }
+    a.push(out.to_string_lossy().to_string());
+    a
 }
 
 /// 导出画幅：0 原始（整个视口）· 1 16:9 · 2 9:16 · 3 1:1。
@@ -55,6 +196,12 @@ pub struct VfxExportCfg {
     /// 第 40 轮：裁剪框中心（视口归一化坐标 0–1，默认正中 0.5, 0.5）
     pub crop_cx: f32,
     pub crop_cy: f32,
+    /// 第 74 轮：分辨率预设（0 视口原尺寸 / 1 1080p / 2 720p / 3 竖屏 1080 / 4 方形 1080）
+    pub res: u8,
+    /// 第 74 轮：视频码率（kbps，500–50000）
+    pub bitrate_kbps: u32,
+    /// 第 74 轮：自定义 ffmpeg 路径；留空则自动检测 PATH / 程序同目录
+    pub ffmpeg: String,
 }
 
 impl Default for VfxExportCfg {
@@ -69,6 +216,9 @@ impl Default for VfxExportCfg {
             aspect: 0,
             crop_cx: 0.5,
             crop_cy: 0.5,
+            res: 0,
+            bitrate_kbps: 8000,
+            ffmpeg: String::new(),
         }
     }
 }
@@ -84,9 +234,14 @@ impl VfxExportCfg {
             .chars()
             .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
             .collect();
+        let ffmpeg: String = self
+            .ffmpeg
+            .chars()
+            .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+            .collect();
         format!(
-            "format = {}\nfps = {}\nseconds = {:.3}\ndir = {}\nscale = {:.3}\naspect = {}\ncrop_cx = {:.4}\ncrop_cy = {:.4}\n",
-            self.format.min(2),
+            "format = {}\nfps = {}\nseconds = {:.3}\ndir = {}\nscale = {:.3}\naspect = {}\ncrop_cx = {:.4}\ncrop_cy = {:.4}\nres = {}\nbitrate_kbps = {}\nffmpeg = {}\n",
+            self.format.min(4),
             Self::clamp_fps(self.fps),
             Self::clamp_seconds(self.seconds),
             dir.trim(),
@@ -94,6 +249,9 @@ impl VfxExportCfg {
             self.aspect.min(3),
             Self::clamp_crop(self.crop_cx),
             Self::clamp_crop(self.crop_cy),
+            self.res.min(4),
+            Self::clamp_bitrate(self.bitrate_kbps),
+            ffmpeg.trim(),
         )
     }
     /// 从文本解析（缺字段 / 非法值回默认，不因坏档报错）。
@@ -108,7 +266,7 @@ impl VfxExportCfg {
             match k {
                 "format" => {
                     if let Ok(n) = v.parse::<u8>() {
-                        c.format = n.min(2);
+                        c.format = n.min(4);
                     }
                 }
                 "fps" => {
@@ -142,6 +300,17 @@ impl VfxExportCfg {
                         c.crop_cy = Self::clamp_crop(n);
                     }
                 }
+                "res" => {
+                    if let Ok(n) = v.parse::<u8>() {
+                        c.res = n.min(4);
+                    }
+                }
+                "bitrate_kbps" => {
+                    if let Ok(n) = v.parse::<u32>() {
+                        c.bitrate_kbps = Self::clamp_bitrate(n);
+                    }
+                }
+                "ffmpeg" => c.ffmpeg = v.to_string(),
                 _ => {}
             }
         }
@@ -192,6 +361,14 @@ impl VfxExportCfg {
             1.0
         }
     }
+    /// 视频码率夹到 500–50000 kbps，0 回默认 8000。
+    pub fn clamp_bitrate(kbps: u32) -> u32 {
+        if kbps == 0 {
+            8000
+        } else {
+            kbps.clamp(500, 50_000)
+        }
+    }
     pub fn frame_count(&self) -> usize {
         let s = Self::clamp_seconds(self.seconds);
         ((s * Self::clamp_fps(self.fps) as f32).round() as usize).clamp(1, 240)
@@ -222,8 +399,82 @@ pub fn export_stem(base: &str, w: usize, h: usize, fps: u32) -> String {
     format!("{}_{}x{}_{}fps", base, w, h, fps)
 }
 
+/// 第 74 轮：FFmpeg 管道编码器（MP4 / WebM）。
+pub struct VideoPipe {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    path: PathBuf,
+}
+
+impl VideoPipe {
+    pub fn spawn(
+        ffmpeg: &Path,
+        format: u8,
+        w: usize,
+        h: usize,
+        fps: u32,
+        bitrate_kbps: u32,
+        path: &Path,
+    ) -> Result<Self, String> {
+        if let Some(p) = path.parent() {
+            std::fs::create_dir_all(p).map_err(|e| format!("建导出目录失败：{e}"))?;
+        }
+        let args = ffmpeg_args(format, w, h, fps, bitrate_kbps, path);
+        let mut child = Command::new(ffmpeg)
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("启动 ffmpeg 失败（{}）：{e}", ffmpeg.display()))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "ffmpeg 没有 stdin 管道".to_string())?;
+        Ok(Self {
+            child,
+            stdin: Some(stdin),
+            path: path.to_path_buf(),
+        })
+    }
+    pub fn write_frame(&mut self, rgb: &[u8]) -> Result<(), String> {
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| "ffmpeg stdin 已关闭".to_string())?;
+        stdin
+            .write_all(rgb)
+            .map_err(|e| format!("写帧到 ffmpeg 失败：{e}"))
+    }
+    pub fn finish(mut self) -> Result<u64, String> {
+        drop(self.stdin.take());
+        let out = self
+            .child
+            .wait_with_output()
+            .map_err(|e| format!("等待 ffmpeg 结束失败：{e}"))?;
+        if !out.status.success() {
+            let _ = std::fs::remove_file(&self.path);
+            let err = String::from_utf8_lossy(&out.stderr);
+            let tail: String = err.trim().chars().rev().take(220).collect::<String>().chars().rev().collect();
+            return Err(format!("ffmpeg 编码失败（{}）：{}", out.status, tail));
+        }
+        std::fs::metadata(&self.path)
+            .map(|m| m.len())
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&self.path);
+                format!("视频文件未生成：{e}")
+            })
+    }
+    /// 取消 / 出错：杀掉 ffmpeg 并删掉半成品。
+    pub fn abort(mut self) {
+        drop(self.stdin.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 /// 正在跑的导出任务。
-#[derive(Clone, Debug)]
 pub struct VfxExportJob {
     pub format: u8,
     pub fps: u32,
@@ -244,7 +495,13 @@ pub struct VfxExportJob {
     pub crop_cx: f32,
     pub crop_cy: f32,
     pub t0: f32,
-    /// 已截到的帧（RGB，裁剪后的视口区域）
+    /// 第 74 轮：分辨率预设 / 视频码率 / 已解析的 ffmpeg 路径
+    pub res: u8,
+    pub bitrate_kbps: u32,
+    pub ffmpeg: PathBuf,
+    /// 视频格式的 FFmpeg 管道（第一帧出来后启动）
+    pub video: Option<VideoPipe>,
+    /// 已截到的帧（RGB，裁剪后的视口区域；仅 GIF 需要）
     pub frames_rgb: Vec<Vec<u8>>,
     pub fw: usize,
     pub fh: usize,
@@ -268,6 +525,15 @@ impl VfxExportJob {
     }
     pub fn gif_path(&self) -> PathBuf {
         self.dir.join(format!("{}.gif", self.stem))
+    }
+    pub fn video_path(&self) -> PathBuf {
+        self.dir
+            .join(format!("{}.{}", self.stem, video_ext(self.format)))
+    }
+    pub fn abort_video(&mut self) {
+        if let Some(v) = self.video.take() {
+            v.abort();
+        }
     }
 }
 
@@ -685,6 +951,28 @@ pub fn scale_rgb(rgb: &[u8], w: usize, h: usize, scale: f32) -> (usize, usize, V
     (nw, nh, dst.into_raw())
 }
 
+/// 第 74 轮：把一帧 RGB 精确缩放到目标分辨率（视频分辨率预设用）。
+pub fn resize_rgb_exact(
+    rgb: &[u8],
+    w: usize,
+    h: usize,
+    nw: usize,
+    nh: usize,
+) -> (usize, usize, Vec<u8>) {
+    if w == 0 || h == 0 || nw == 0 || nh == 0 || rgb.len() < w * h * 3 {
+        return (0, 0, Vec::new());
+    }
+    let nw = nw.clamp(1, 4096);
+    let nh = nh.clamp(1, 4096);
+    if nw == w && nh == h {
+        return (w, h, rgb[..w * h * 3].to_vec());
+    }
+    let src = image::RgbImage::from_raw(w as u32, h as u32, rgb[..w * h * 3].to_vec())
+        .expect("帧尺寸与像素数对不上");
+    let dst = image::imageops::resize(&src, nw as u32, nh as u32, image::imageops::FilterType::Triangle);
+    (nw, nh, dst.into_raw())
+}
+
 /// 写一张 PNG（RGB）。
 pub fn write_png(path: &Path, rgb: &[u8], w: usize, h: usize) -> Result<(), String> {
     if let Some(p) = path.parent() {
@@ -759,11 +1047,11 @@ pub fn vfx_export_poll(app: &mut crate::app::EditorApp, ctx: &egui::Context) {
         let (cw, ch, crgb) = crop_viewport(&img, rect, ppp);
         // 第 40 轮：按画幅预设 + 裁剪框中心裁出目标画幅
         let (cw, ch, crgb) = crop_aspect_rgb(&crgb, cw, ch, job.aspect, job.crop_cx, job.crop_cy);
-        // 第 39 轮：按尺寸倍数缩放输出画面（1× 原样不重采样）
-        let (fw, fh, rgb) = if (job.scale - 1.0).abs() > 1e-3 {
-            scale_rgb(&crgb, cw, ch, job.scale)
-        } else {
-            (cw, ch, crgb)
+        // 第 74 轮：分辨率预设精确缩放；否则沿用第 39 轮尺寸倍数
+        let (fw, fh, rgb) = match res_dims(job.res) {
+            Some((rw, rh)) => resize_rgb_exact(&crgb, cw, ch, rw, rh),
+            None if (job.scale - 1.0).abs() > 1e-3 => scale_rgb(&crgb, cw, ch, job.scale),
+            None => (cw, ch, crgb),
         };
         job.pending = false;
         job.fw = fw;
@@ -773,30 +1061,63 @@ pub fn vfx_export_poll(app: &mut crate::app::EditorApp, ctx: &egui::Context) {
         if idx == 0 {
             job.stem = export_stem(&job.base_stem, fw, fh, job.fps);
         }
-        // PNG 序列帧：边截边写，不等全部截完
-        if job.format == 1 || job.format == 2 {
-            let path = job.png_dir().join(format!("frame_{:04}.png", idx + 1));
-            if let Err(e) = write_png(&path, &rgb, fw, fh) {
-                let stem = job.stem.clone();
-                app.vfx.export_job = None;
-                app.toast(format!("导出失败（{stem}）：{e}"));
-                return;
+        let mut fail: Option<String> = None;
+        // 第 74 轮：MP4 / WebM —— 第一帧出来后启动 ffmpeg，后续帧直接写 stdin
+        if is_video_format(job.format) {
+            if job.video.is_none() {
+                let path = job.video_path();
+                match VideoPipe::spawn(
+                    &job.ffmpeg,
+                    job.format,
+                    fw,
+                    fh,
+                    job.fps,
+                    job.bitrate_kbps,
+                    &path,
+                ) {
+                    Ok(v) => job.video = Some(v),
+                    Err(e) => fail = Some(e),
+                }
+            }
+            if fail.is_none() {
+                if let Some(v) = job.video.as_mut() {
+                    if let Err(e) = v.write_frame(&rgb) {
+                        fail = Some(e);
+                    }
+                }
             }
         }
-        if job.format == 0 || job.format == 2 {
+        // PNG 序列帧：边截边写，不等全部截完
+        if fail.is_none() && (job.format == 1 || job.format == 2) {
+            let path = job.png_dir().join(format!("frame_{:04}.png", idx + 1));
+            if let Err(e) = write_png(&path, &rgb, fw, fh) {
+                fail = Some(e);
+            }
+        }
+        if fail.is_none() && (job.format == 0 || job.format == 2) {
             job.frames_rgb.push(rgb);
+        }
+        if let Some(e) = fail {
+            let stem = job.stem.clone();
+            if let Some(mut j) = app.vfx.export_job.take() {
+                j.abort_video();
+            }
+            app.toast(format!("导出失败（{stem}）：{e}"));
+            return;
         }
         job.done += 1;
         if job.done >= job.total {
-            // 收尾：写 GIF / 汇总提示
+            // 收尾：写 GIF / 收视频 / 汇总提示
             let msg;
             let stem = job.stem.clone();
-            let dir = job.dir.clone();
             let total = job.total;
             let fmt = job.format;
             let fps = job.fps;
             let (fw, fh) = (job.fw, job.fh);
+            let bitrate = job.bitrate_kbps;
+            let video_path = job.video_path();
             let mut gif_info = String::new();
+            let mut video_info = String::new();
             let mut err: Option<String> = None;
             if fmt == 0 || fmt == 2 {
                 let delay = ((100.0 / fps.max(1) as f32).round() as u16).max(2);
@@ -816,6 +1137,26 @@ pub fn vfx_export_poll(app: &mut crate::app::EditorApp, ctx: &egui::Context) {
                     Err(e) => err = Some(e),
                 }
             }
+            if is_video_format(fmt) {
+                match job.video.take() {
+                    Some(v) => match v.finish() {
+                        Ok(bytes) => {
+                            video_info = format!(
+                                "{}（{}×{} · {} 帧 · {:.0} fps · {:.1} Mbps · {:.1} MB）",
+                                video_path.display(),
+                                fw,
+                                fh,
+                                total,
+                                fps,
+                                bitrate as f32 / 1000.0,
+                                bytes as f32 / 1_048_576.0
+                            );
+                        }
+                        Err(e) => err = Some(e),
+                    },
+                    None => err = Some("视频编码没有启动".into()),
+                }
+            }
             let png_dir = job.png_dir();
             let gif_path = job.gif_path();
             let dir_done = job.dir.clone();
@@ -824,7 +1165,9 @@ pub fn vfx_export_poll(app: &mut crate::app::EditorApp, ctx: &egui::Context) {
                 app.toast(format!("导出失败（{stem}）：{e}"));
                 return;
             }
-            let copy_path = if fmt == 0 || fmt == 2 {
+            let copy_path = if is_video_format(fmt) {
+                video_path.clone()
+            } else if fmt == 0 || fmt == 2 {
                 gif_path.clone()
             } else {
                 png_dir.clone()
@@ -839,14 +1182,15 @@ pub fn vfx_export_poll(app: &mut crate::app::EditorApp, ctx: &egui::Context) {
                     fps,
                     png_dir.display()
                 ),
-                _ => format!(
+                2 => format!(
                     "已导出 GIF 动图 + {} 张 PNG 序列帧 → {} ｜ PNG 在 {}",
                     total,
                     gif_info,
                     png_dir.display()
                 ),
+                3 => format!("已导出 MP4 视频 → {video_info}"),
+                _ => format!("已导出 WebM 视频 → {video_info}"),
             };
-            let _ = &dir;
             app.vfx.last_export = Some(ExportDone {
                 summary: msg.clone(),
                 open_dir: dir_done,
@@ -1070,9 +1414,19 @@ mod tests {
         c.aspect = 2; // 9:16
         c.crop_cx = 0.62;
         c.crop_cy = 0.37;
+        c.res = 1; // 1080p
+        c.bitrate_kbps = 16000;
+        c.ffmpeg = "C:/tools/ffmpeg.exe".into();
         c.save_to(&cfg_path).unwrap();
         let text = std::fs::read_to_string(&cfg_path).unwrap();
-        assert!(text.contains("aspect") && text.contains("crop_cx"), "配置应写出画幅/裁剪：{text}");
+        assert!(
+            text.contains("aspect")
+                && text.contains("crop_cx")
+                && text.contains("res = 1")
+                && text.contains("bitrate_kbps = 16000")
+                && text.contains("ffmpeg = C:/tools/ffmpeg.exe"),
+            "配置应写出画幅/裁剪/分辨率/码率/ffmpeg：{text}"
+        );
         let back = VfxExportCfg::load_from(&cfg_path);
         assert!(!back.open, "面板开合态不落盘，启动时默认收起");
         assert_eq!(back.format, 2);
@@ -1083,19 +1437,56 @@ mod tests {
         assert_eq!(back.aspect, 2);
         assert!((back.crop_cx - 0.62).abs() < 1e-5);
         assert!((back.crop_cy - 0.37).abs() < 1e-5);
+        assert_eq!(back.res, 1);
+        assert_eq!(back.bitrate_kbps, 16000);
+        assert_eq!(back.ffmpeg, "C:/tools/ffmpeg.exe");
         assert_eq!(c.to_text(), back.to_text(), "配置文本往返应稳定");
         // 越界 / 乱写的值夹回合法范围，不崩
-        let dirty = "format = 99\nfps = 999\nseconds = -5\nscale = 99\naspect = 77\ncrop_cx = 9\ncrop_cy = -4\n";
+        let dirty = "format = 99\nfps = 999\nseconds = -5\nscale = 99\naspect = 77\ncrop_cx = 9\ncrop_cy = -4\nres = 88\nbitrate_kbps = 1\n";
         let d = VfxExportCfg::from_text(dirty);
-        assert!(d.format <= 2);
+        assert_eq!(d.format, 4);
         assert_eq!(d.fps, 30);
         assert!((d.seconds - 0.2).abs() < 1e-5);
         assert!((d.scale - 3.0).abs() < 1e-5);
         assert!(d.aspect <= 3, "画幅编号应夹到 0..=3：{}", d.aspect);
         assert_eq!((d.crop_cx, d.crop_cy), (1.0, 0.0), "越界裁剪中心应夹到 0–1");
-        // 非数字裁剪中心回落居中
+        assert_eq!(d.res, 4);
+        assert_eq!(d.bitrate_kbps, 500);
+        // 非数字裁剪中心回落居中；缺省新字段回默认
         let d2 = VfxExportCfg::from_text("crop_cx = abc\ncrop_cy = NaN\n");
         assert_eq!((d2.crop_cx, d2.crop_cy), (0.5, 0.5));
+        assert_eq!((d2.res, d2.bitrate_kbps, d2.ffmpeg.as_str()), (0, 8000, ""));
+        // 分辨率预设：名称 / 精确尺寸 / 锁定画幅
+        assert_eq!(res_dims(0), None);
+        assert_eq!(res_dims(1), Some((1920, 1080)));
+        assert_eq!(res_dims(2), Some((1280, 720)));
+        assert_eq!(res_dims(3), Some((1080, 1920)));
+        assert_eq!(res_dims(4), Some((1080, 1080)));
+        assert_eq!((res_aspect(1), res_aspect(2), res_aspect(3), res_aspect(4)), (1, 1, 2, 3));
+        assert_eq!(VfxExportCfg::clamp_bitrate(0), 8000);
+        assert_eq!(VfxExportCfg::clamp_bitrate(999_999), 50_000);
+        // 精确缩放：目标尺寸准确、像素数正确
+        let f0: Vec<u8> = (0..8 * 6 * 3).map(|i| (i * 7) as u8).collect();
+        let (rw, rh, rpx) = resize_rgb_exact(&f0, 8, 6, 64, 48);
+        assert_eq!((rw, rh, rpx.len()), (64, 48, 64 * 48 * 3));
+        let (rw, rh, same) = resize_rgb_exact(&f0, 8, 6, 8, 6);
+        assert_eq!((rw, rh), (8, 6));
+        assert_eq!(same, f0);
+        // FFmpeg 参数：MP4 用 libx264，WebM 用 libvpx-vp9，都从 stdin 读 rgb24 且带码率
+        let mp4_args = ffmpeg_args(3, 1920, 1080, 30, 8000, Path::new("D:/out/a.mp4"));
+        let s = mp4_args.join(" ");
+        assert!(s.contains("rawvideo") && s.contains("rgb24") && s.contains("1920x1080"), "{s}");
+        assert!(s.contains("libx264") && s.contains("-b:v 8000k") && s.contains("+faststart"), "{s}");
+        let webm_args = ffmpeg_args(4, 1280, 720, 24, 16000, Path::new("D:/out/a.webm"));
+        let s2 = webm_args.join(" ");
+        assert!(s2.contains("libvpx-vp9") && s2.contains("-b:v 16000k") && s2.contains("a.webm"), "{s2}");
+        assert!(!s2.contains("libx264"), "{s2}");
+        // ffmpeg 查找：手填存在的文件优先；乱填不存在路径不会命中
+        let fake_ff = dir.join("my-ffmpeg.exe");
+        std::fs::write(&fake_ff, b"fake").unwrap();
+        assert_eq!(find_ffmpeg(fake_ff.to_str().unwrap()), Some(fake_ff.clone()));
+        assert_ne!(find_ffmpeg("Z:/nope/ffmpeg-nope.exe"), Some(PathBuf::from("Z:/nope/ffmpeg-nope.exe")));
+        let _ = &fake_ff;
         // 缺文件 → 默认
         let missing = VfxExportCfg::load_from(&dir.join("no-such.toml"));
         assert!(!missing.open);
@@ -1234,6 +1625,48 @@ mod tests {
             cnt += 1;
         }
         assert_eq!(cnt, 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn s74_video_export_pipe_mp4_webm() {
+        let Some(ff) = find_ffmpeg("") else {
+            eprintln!("[s74] 跳过真实编码测试：系统没有 ffmpeg");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("trit-vfx-s74-video-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (w, h, n) = (64usize, 48usize, 6usize);
+        let mut frames = Vec::new();
+        for i in 0..n {
+            let mut fr = Vec::with_capacity(w * h * 3);
+            for y in 0..h {
+                for x in 0..w {
+                    fr.extend_from_slice(&[
+                        ((x + i * 7) * 255 / w) as u8,
+                        ((y + i * 5) * 255 / h) as u8,
+                        ((i * 40) % 255) as u8,
+                    ]);
+                }
+            }
+            frames.push(fr);
+        }
+        for (fmt, ext, magic) in [
+            (3u8, "mp4", b"ftyp".as_slice()),
+            (4u8, "webm", b"\x1A\x45\xDF\xA3".as_slice()),
+        ] {
+            let path = dir.join(format!("test.{ext}"));
+            let mut pipe = VideoPipe::spawn(&ff, fmt, w, h, 24, 4000, &path).unwrap();
+            for fr in &frames {
+                pipe.write_frame(fr).unwrap();
+            }
+            let bytes = pipe.finish().unwrap();
+            assert!(bytes > 200, "{ext} 文件太小：{bytes}");
+            let data = std::fs::read(&path).unwrap();
+            let at = if fmt == 3 { 4 } else { 0 };
+            assert_eq!(&data[at..at + magic.len()], magic, "{ext} 文件头不对");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

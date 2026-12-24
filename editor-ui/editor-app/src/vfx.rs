@@ -1488,23 +1488,40 @@ impl VfxState {
         }
         let cfg = self.export.clone();
         let fps = crate::vfx_export::VfxExportCfg::clamp_fps(cfg.fps);
+        let format = cfg.format.min(4);
+        let res = cfg.res.min(4);
+        // 分辨率预设自带画幅；选了固定分辨率时同步画幅，裁剪框和输出一致
+        let aspect = if res != 0 {
+            crate::vfx_export::res_aspect(res)
+        } else {
+            cfg.aspect.min(3)
+        };
+        let ffmpeg = if crate::vfx_export::is_video_format(format) {
+            crate::vfx_export::find_ffmpeg(&cfg.ffmpeg).ok_or_else(|| {
+                "未找到 ffmpeg：请把 ffmpeg.exe 放到编辑器同目录 / tools 目录，或加入 PATH，或在导出面板填写路径".to_string()
+            })?
+        } else {
+            std::path::PathBuf::new()
+        };
         // 第 40 轮：设了循环区间且开启时，导出默认跟着区间走（起点 = 入点，时长 = 区间长度）
         let (t0, seconds) = match self.loop_range() {
             Some((a, b)) if self.loop_on => (a, crate::vfx_export::VfxExportCfg::clamp_seconds(b - a)),
             _ => (0.0, crate::vfx_export::VfxExportCfg::clamp_seconds(cfg.seconds)),
         };
         self.export.seconds = seconds;
+        self.export.aspect = aspect;
         self.export.save();
         let total = ((seconds * fps as f32).round() as usize).clamp(1, 240);
         let stem = export_stem(self.selected);
         let dir = cfg.out_dir();
         let scale = crate::vfx_export::VfxExportCfg::clamp_scale(cfg.scale);
+        let bitrate_kbps = crate::vfx_export::VfxExportCfg::clamp_bitrate(cfg.bitrate_kbps);
         self.playing = false;
         self.scrubbing = false;
         self.time = t0;
         self.last_export = None;
         self.export_job = Some(crate::vfx_export::VfxExportJob {
-            format: cfg.format.min(2),
+            format,
             fps,
             total,
             done: 0,
@@ -1514,10 +1531,14 @@ impl VfxState {
             base_stem: stem.clone(),
             stem,
             scale,
-            aspect: cfg.aspect.min(3),
+            aspect,
             crop_cx: crate::vfx_export::VfxExportCfg::clamp_crop(cfg.crop_cx),
             crop_cy: crate::vfx_export::VfxExportCfg::clamp_crop(cfg.crop_cy),
             t0,
+            res,
+            bitrate_kbps,
+            ffmpeg,
+            video: None,
             frames_rgb: Vec::new(),
             fw: 0,
             fh: 0,
@@ -1598,8 +1619,11 @@ impl VfxState {
     /// 取消正在跑的导出（已写出的 PNG 帧留在磁盘上）。
     pub fn cancel_export(&mut self) -> String {
         match self.export_job.take() {
-            Some(j) => {
-                if j.format == 1 || j.format == 2 {
+            Some(mut j) => {
+                if crate::vfx_export::is_video_format(j.format) {
+                    j.abort_video();
+                    format!("已取消导出（已截 {} / {} 帧，视频半成品已删除）", j.done, j.total)
+                } else if j.format == 1 || j.format == 2 {
                     format!(
                         "已取消导出（已写出的 {} / {} 帧 PNG 留在 {}）",
                         j.done,
@@ -6089,13 +6113,21 @@ impl EditorApp {
                 }
                 return;
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 w::prop_label(ui, theme, "格式", 46.0);
-                for (f, nm) in [(0u8, "GIF 动图"), (1, "PNG 序列帧"), (2, "两个都要")] {
+                for (f, nm) in [
+                    (0u8, "GIF 动图"),
+                    (1, "PNG 序列帧"),
+                    (2, "GIF+PNG"),
+                    (3, "MP4 视频"),
+                    (4, "WebM 视频"),
+                ] {
                     if w::chip(ui, theme, nm, self.vfx.export.format == f)
                         .on_hover_text(match f {
                             1 => "逐帧存 PNG：<输出目录>/<特效>_<宽>x<高>_<帧率>fps_frames/frame_0001.png …",
                             2 => "GIF 动图 + 逐帧 PNG 都出一份",
+                            3 => "H.264 MP4 视频（需要 ffmpeg：PATH / 程序同目录 / tools 目录，或下面手填路径）",
+                            4 => "VP9 WebM 视频（需要 ffmpeg：PATH / 程序同目录 / tools 目录，或下面手填路径）",
                             _ => "循环播放的 GIF 动图：<输出目录>/<特效>_<宽>x<高>_<帧率>fps.gif",
                         })
                         .clicked()
@@ -6140,25 +6172,64 @@ impl EditorApp {
                     ));
                 }
             });
-            ui.horizontal(|ui| {
-                w::prop_label(ui, theme, "尺寸", 46.0);
-                for (sc, nm) in [(0.5f32, "0.5×"), (1.0, "1×"), (1.5, "1.5×"), (2.0, "2×")] {
-                    if w::chip(ui, theme, nm, (self.vfx.export.scale - sc).abs() < 1e-3)
-                        .on_hover_text(
-                            "按视口截图的倍数输出：0.5× 更小更快，2× 放大更清晰（GIF 渐变色带也更少）",
-                        )
-                        .clicked()
+            // 第 74 轮：分辨率预设（固定 1080p / 720p / 竖屏 / 方形，或跟随视口尺寸倍数）
+            ui.horizontal_wrapped(|ui| {
+                w::prop_label(ui, theme, "分辨率", 46.0);
+                for r in 0u8..5 {
+                    if w::chip(
+                        ui,
+                        theme,
+                        crate::vfx_export::res_name(r),
+                        self.vfx.export.res == r,
+                    )
+                    .on_hover_text(match r {
+                        0 => "按视口截图输出，可用下面「尺寸」倍数缩放",
+                        1 => "固定 1920×1080（16:9，画幅自动锁定并显示裁剪框）",
+                        2 => "固定 1280×720（16:9，画幅自动锁定并显示裁剪框）",
+                        3 => "固定 1080×1920（9:16 竖屏）",
+                        _ => "固定 1080×1080（1:1 方形）",
+                    })
+                    .clicked()
                     {
-                        self.vfx.export.scale = sc;
+                        self.vfx.export.res = r;
+                        self.vfx.export.aspect = crate::vfx_export::res_aspect(r);
+                        self.vfx.crop_drag = None;
                     }
                 }
-                ui.label(w::dim(theme, format!("{:.2} 倍", self.vfx.export.scale)));
             });
-            // 第 40 轮：画幅预设 + 视口裁剪框（选 16:9 / 9:16 / 1:1 后视口出现可拖裁剪框）
-            ui.horizontal(|ui| {
-                w::prop_label(ui, theme, "画幅", 46.0);
-                for a in 0u8..4 {
-                    if w::chip(ui, theme, crate::vfx_export::aspect_name(a), self.vfx.export.aspect == a)
+            if let Some((rw, rh)) = crate::vfx_export::res_dims(self.vfx.export.res) {
+                ui.label(w::dim(
+                    theme,
+                    format!(
+                        "固定输出 {rw}×{rh} · 画幅 {}",
+                        crate::vfx_export::aspect_name(self.vfx.export.aspect)
+                    ),
+                ));
+            } else {
+                ui.horizontal(|ui| {
+                    w::prop_label(ui, theme, "尺寸", 46.0);
+                    for (sc, nm) in [(0.5f32, "0.5×"), (1.0, "1×"), (1.5, "1.5×"), (2.0, "2×")] {
+                        if w::chip(ui, theme, nm, (self.vfx.export.scale - sc).abs() < 1e-3)
+                            .on_hover_text(
+                                "按视口截图的倍数输出：0.5× 更小更快，2× 放大更清晰（GIF 渐变色带也更少）",
+                            )
+                            .clicked()
+                        {
+                            self.vfx.export.scale = sc;
+                        }
+                    }
+                    ui.label(w::dim(theme, format!("{:.2} 倍", self.vfx.export.scale)));
+                });
+                // 第 40 轮：画幅预设 + 视口裁剪框（选 16:9 / 9:16 / 1:1 后视口出现可拖裁剪框）
+                ui.horizontal(|ui| {
+                    w::prop_label(ui, theme, "画幅", 46.0);
+                    for a in 0u8..4 {
+                        if w::chip(
+                            ui,
+                            theme,
+                            crate::vfx_export::aspect_name(a),
+                            self.vfx.export.aspect == a,
+                        )
                         .on_hover_text(match a {
                             0 => "按整个视口原始比例导出（不裁剪）",
                             1 => "16:9 宽屏：视口里出现裁剪框，拖动可移动裁剪中心",
@@ -6166,33 +6237,69 @@ impl EditorApp {
                             _ => "1:1 方形：视口里出现裁剪框，拖动可移动裁剪中心",
                         })
                         .clicked()
-                    {
-                        self.vfx.export.aspect = a;
-                        self.vfx.crop_drag = None;
+                        {
+                            self.vfx.export.aspect = a;
+                            self.vfx.crop_drag = None;
+                        }
                     }
-                }
-                if self.vfx.export.aspect != 0
-                    && ((self.vfx.export.crop_cx - 0.5).abs() > 1e-3
-                        || (self.vfx.export.crop_cy - 0.5).abs() > 1e-3)
-                {
-                    if w::chip(ui, theme, "居中", false)
-                        .on_hover_text("裁剪框回到视口正中")
-                        .clicked()
-                    {
-                        self.vfx.export.crop_cx = 0.5;
-                        self.vfx.export.crop_cy = 0.5;
-                    }
-                }
-            });
+                });
+            }
             if self.vfx.export.aspect != 0 {
-                ui.label(w::dim(
-                    theme,
-                    format!(
-                        "裁剪框中心 {:.0}% / {:.0}% · 在视口里拖裁剪框移动（导出只保留框内画面）",
-                        self.vfx.export.crop_cx * 100.0,
-                        self.vfx.export.crop_cy * 100.0
+                ui.horizontal(|ui| {
+                    ui.add_space(46.0);
+                    ui.label(w::dim(
+                        theme,
+                        format!(
+                            "裁剪框中心 {:.0}% / {:.0}% · 在视口里拖裁剪框移动",
+                            self.vfx.export.crop_cx * 100.0,
+                            self.vfx.export.crop_cy * 100.0
+                        ),
+                    ));
+                    if (self.vfx.export.crop_cx - 0.5).abs() > 1e-3
+                        || (self.vfx.export.crop_cy - 0.5).abs() > 1e-3
+                    {
+                        if w::chip(ui, theme, "居中", false)
+                            .on_hover_text("裁剪框回到视口正中")
+                            .clicked()
+                        {
+                            self.vfx.export.crop_cx = 0.5;
+                            self.vfx.export.crop_cy = 0.5;
+                        }
+                    }
+                });
+            }
+            if crate::vfx_export::is_video_format(self.vfx.export.format) {
+                ui.horizontal_wrapped(|ui| {
+                    w::prop_label(ui, theme, "码率", 46.0);
+                    for mb in [4u32, 8, 16, 30] {
+                        let kbps = mb * 1000;
+                        if w::chip(ui, theme, &format!("{mb} Mbps"), self.vfx.export.bitrate_kbps == kbps)
+                            .on_hover_text("视频平均码率：越高越清晰、文件越大（默认 8 Mbps）")
+                            .clicked()
+                        {
+                            self.vfx.export.bitrate_kbps = kbps;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    w::prop_label(ui, theme, "FFmpeg", 46.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.vfx.export.ffmpeg)
+                            .desired_width(190.0)
+                            .hint_text("留空 = 自动检测 PATH / 同目录"),
+                    );
+                });
+                let found = crate::vfx_export::find_ffmpeg(&self.vfx.export.ffmpeg);
+                match found {
+                    Some(p) => ui.label(w::dim(theme, format!("已找到 ffmpeg：{}", p.display()))),
+                    None => ui.label(
+                        egui::RichText::new(
+                            "未找到 ffmpeg：请安装并加入 PATH，或把 ffmpeg.exe 放到编辑器同目录，或手填路径",
+                        )
+                        .size(10.5)
+                        .color(theme.colors.warn),
                     ),
-                ));
+                };
             }
             ui.horizontal(|ui| {
                 w::prop_label(ui, theme, "目录", 46.0);
@@ -6215,6 +6322,8 @@ impl EditorApp {
             let target = match fmt {
                 1 => format!("{}/{}_frames/", dir.display(), name_tpl),
                 2 => format!("{}/{}.gif + {}_frames/", dir.display(), name_tpl, name_tpl),
+                3 => format!("{}/{}.mp4", dir.display(), name_tpl),
+                4 => format!("{}/{}.webm", dir.display(), name_tpl),
                 _ => format!("{}/{}.gif", dir.display(), name_tpl),
             };
             ui.label(w::dim(theme, format!("输出：{target}")));

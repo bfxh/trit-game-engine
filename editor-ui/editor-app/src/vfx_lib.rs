@@ -653,7 +653,21 @@ fn engine_hero_time(layers: &[ExtLayer], defs: &[LayerDef], dur: f32) -> f32 {
 static LIB: OnceLock<Library> = OnceLock::new();
 
 pub fn lib() -> &'static Library {
-    LIB.get_or_init(Library::build)
+    LIB.get_or_init(|| {
+        let t0 = std::time::Instant::now();
+        let l = Library::build();
+        if std::env::var("TRIT_PERF_LOG").map_or(false, |v| v == "1") {
+            let layers: usize = l.effects.iter().map(|e| e.layers.len()).sum();
+            eprintln!(
+                "[perf] vfx_lib::build {:.1} ms · {} 套特效 · {} 张纹理 · {} 个组件",
+                t0.elapsed().as_secs_f64() * 1000.0,
+                l.effects.len(),
+                l.textures.len(),
+                layers
+            );
+        }
+        l
+    })
 }
 
 /// 解码一张外部纹理成 RGBA 像素（只做一次，之后由渲染器缓存为 egui 贴图）。

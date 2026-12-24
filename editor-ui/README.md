@@ -1,8 +1,8 @@
 # TRIT 引擎编辑器（场景 / 特效 / 动画·剪辑）＋ UI 展览馆
 
-> **当前状态（2026-12-24 整理）**：主功能已推进到 **§73 实时 GLSL 着色器特效**（25 套，视口与缩略图实时绘制）；当前验收截图在 `shots/`（`s73-*.png`），历史轮次实拍统一归档到 `shots/archive/`。下文 §1–§6 为早期原型说明，§7 起按轮次追加完整开发记录，最新一条在最末；目录结构已按当前源码更新。
+> **当前状态（2026-12-24 v0.74.0）**：主功能已推进到 **§74 视频导出 / 真机回归 / 打包发布 / 性能实测**（MP4/WebM 导出、单文件 Setup.exe、一键更新桌面、149 passed / 1 ignored）；着色器特效为 **§73**（25 套，视口与缩略图实时绘制）。当前验收截图在 `shots/`（`s74-*.png` 14 张 + `s73-*.png` 7 张），历史轮次实拍统一归档到 `shots/archive/`。下文 §1–§6 为早期原型说明，§7 起按轮次追加完整开发记录，最新一条在最末；目录结构已按当前源码更新。
 >
-> 运行：`cd editor-ui && cargo run -p editor-app`；测试：`cargo test -p editor-app --offline`（§73 基线 148 passed / 1 ignored）；桌面可执行文件 `C:\Users\lbx13\Desktop\引擎编辑器.exe`。
+> 运行：`cd editor-ui && cargo run -p editor-app`；测试：`cargo test -p editor-app --offline`（v0.74.0 基线 149 passed / 1 ignored）；桌面可执行文件 `C:\Users\lbx13\Desktop\引擎编辑器.exe`。
 
 对应设计文档《游戏引擎编辑器 UI 设计文档：场景 + 特效双工作区、石墨暗场与液态玻璃》的可运行落地版。
 一个壳、三个工作区：**场景**（游戏编辑器）｜**特效**（兼容参考图那套特效工作台）｜**动画**（动作剪辑 + 动作一致性，把 B 站 ALT 时间轴插件的核心能力转成了 Rust 内建）。另附一个 **UI 展览馆**，把色板 / 组件 / 图标 / 材质 / 动效 / 文案摊开来验收。
@@ -4499,3 +4499,53 @@ ender.asset / prefab.source / prefab.base / name / transform → 外观资源 / 
 | `editor-app/src/persist.rs` | `sec_open` 测试 12 → 13 |
 | `editor-app/src/shader_fx.rs` / `README.md` | 着色器文档 / 本节 |
 | `C:\Users\lbx13\Desktop\引擎编辑器.exe` | 同步为 §73 release（见上） |
+
+---
+
+## §74 v0.74.0：视频导出 / 真机回归 / 打包发布 / 性能实测
+
+### ① 视频导出（MP4 / WebM）
+
+- 导出格式 5 项：GIF 动图 / PNG 序列帧 / GIF+PNG / **MP4 视频（H.264，`+faststart`）** / **WebM 视频（VP9）**。
+- 分辨率预设 5 项：视口原尺寸 / 1080p / 720p / 竖屏 1080×1920 / 方形 1080×1080；点选预设会同时锁定输出画幅（裁剪中心仍可调）。视口原尺寸时保留尺寸倍数与画幅下拉。
+- 帧率 12 / 24 / 30 fps；视频码率 4 / 8 / 16 / 30 Mbps；FFmpeg 路径可留空自动检测（手填 → `TRIT_FFMPEG` → 程序同目录 / `tools` → PATH），面板实时显示「已找到 / 未找到」。
+- 实现：`vfx_export.rs` 新增 `find_ffmpeg` / `ffmpeg_args` / `resize_rgb_exact` / `VideoPipe`（stdin 流式写 RGB24 原始帧；完成检查退出码并清理半成品；取消时 kill + 删除半成品）；`vfx.rs::begin_export` 对视频格式做前置检查与分辨率锁定，`poll` 首帧启动 ffmpeg，结束汇总分辨率 / 帧数 / fps / 码率 / 文件大小。
+- 实测：单元测试 `s74_video_export_pipe_mp4_webm` 用系统真实 ffmpeg 编码 64×48×6 帧 MP4 与 WebM 并校验文件头；界面真机导出 MP4 1920×1080 / 12 fps / 6 帧 / 8 Mbps（`ffprobe`：h264、1920×1080、12/1、7.93 Mbps），WebM 1280×720 / 12 fps / 4 帧 / 4 Mbps（`ffprobe`：vp9、1280×720、12/1）。截图 `shots/s74-11..13-*.png`。
+
+### ② 主界面真机回归（隔离数据目录）
+
+全部用例使用独立 `EDITOR_DATA_DIR` 重拍 1440×900（14 张 `shots/s74-*.png`），逐张人工核对：
+
+- 空白点击：保持火焰选中、位置 0,0，不误选/不触发。
+- 空格+左键拖动、中键拖动：只移动相机（角度保持 18°/24°，模式变「自由」；特效右栏位置仍 +0.0,+0.0 / 1.00×）。
+- 右键拖动：旋转到 -18°/48°，不弹右键菜单。
+- 特效本体拖动：Toast「已移动 整套特效 到 X +0.07 m · Z -0.11 m」，右栏变图层面板。
+- 缩放手柄：×2.40（Toast + 右栏摘要同步）；旋转手柄：+17°（Toast + 右栏摘要同步）。
+- 「拆分为 8 个图层」：时间线出现 8 个独立片段；刻度尺拖动播放头生效。
+
+### ③ 版本 / 打包 / 一键更新桌面
+
+- workspace 版本 `0.74.0`（`editor-ui/Cargo.toml`、`VERSION`）；窗口标题 `TRIT 引擎编辑器 v0.74.0` + 脏标记；新增根 `CHANGELOG.md`。
+- `scripts/update-desktop.ps1` + 根 `更新桌面编辑器.cmd`：构建 release、可选 strip 符号、原子覆盖桌面 `引擎编辑器.exe`；无终端环境变量时自动补齐本机 `D:\cargo-home` / `D:\rustup-home` / `E:\cargo-target\trit-editor-ui` 与 1.99.0 工具链。
+- `scripts/package-editor.ps1`：组装 `dist/TRIT-Editor-0.74.0-windows-x64/`（exe + README + CHANGELOG + VERSION + `tools/ffmpeg.exe` + 安装/卸载脚本），输出 ZIP 与单文件 `TRIT-Editor-0.74.0-Setup.exe`（IExpress，安装到 `%LOCALAPPDATA%\Programs\TRIT Editor`、桌面/开始菜单快捷方式、卸载脚本；支持测试用 `TRIT_INSTALL_DEST` / `TRIT_SKIP_SHORTCUT`）。
+- 验证：ZIP 安装脚本在临时目录安装/卸载通过；`Setup.exe` 测试目标目录实跑退出码 0，文件完整（exe、tools/ffmpeg.exe、文档、卸载脚本）。
+
+### ④ 性能与体积实测
+
+- `TRIT_PERF_LOG=1`：`vfx_lib::build 58.6 ms · 2529 套特效 · 2014 张纹理 · 4455 个组件`；`EditorApp::new 完成（总启动 326.0 ms）`；空闲 WorkingSet 166.6 MB / Private 163.4 MB；界面 128 MB · FPS 60。
+- 滚轮 120 格在全新数据目录下正常滚到后段条目（`s74-14-scroll120.png`），FPS 60。
+- 体积：`sheets.bin` 144.2 MB + `library.json` 4.7 MB；release exe 168.7 MB；打包与桌面更新脚本自动 `strip --strip-all` 省 7.3 MB（4.3%，实跑正常）。详见根 `docs/PERF-v0.74.0.md`。
+- 口径纠正：特效库实际 **2,537 套**（外部 2,504 + 着色器 25 + 内置 8），旧「11,157 套」为错误数字。
+
+### ⑤ 改动文件
+
+| 文件 | 改动 |
+|---|---|
+| `editor-app/src/vfx_export.rs` | 视频导出配置 / ffmpeg 探测 / VideoPipe / 分辨率预设与码率 / 单测 |
+| `editor-app/src/vfx.rs` | 导出面板 5 格式、分辨率/码率/FFmpeg 路径、begin/poll/cancel 视频流 |
+| `editor-app/src/vfx_lib.rs` / `main.rs` / `app.rs` | 性能日志、版本号与窗口标题 |
+| `editor-ui/Cargo.toml` / 根 `VERSION` / `CHANGELOG.md` | 版本 0.74.0、版本文件、更新日志 |
+| `scripts/package-editor.ps1`、`scripts/setup-install.ps1`、`scripts/update-desktop.ps1`、`更新桌面编辑器.cmd` | 打包/安装/更新桌面 |
+| `editor-ui/shots/s74-*.png`、`shots/README.md` | 14 张真机验收截图与说明 |
+| `docs/PERF-v0.74.0.md` | 性能与体积实测报告 |
+| `C:\Users\lbx13\Desktop\引擎编辑器.exe` | 更新为 v0.74.0（更新脚本见根 README） |

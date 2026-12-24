@@ -1046,14 +1046,14 @@ impl eframe::App for EditorApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(220 - (self.sig_timer * 1000.0) as u64));
         }
         // 窗口标题带脏标记：有未保存改动时标题栏出现「未保存修改 ●」（macOS/Windows/Linux 都认）
-        let want_title: &str = if self.dirty {
-            "引擎编辑器 · 未保存修改 ●"
+        let want_title = if self.dirty {
+            format!("TRIT 引擎编辑器 v{} · 未保存修改 ●", env!("CARGO_PKG_VERSION"))
         } else {
-            "引擎编辑器"
+            format!("TRIT 引擎编辑器 v{}", env!("CARGO_PKG_VERSION"))
         };
         if self.win_title != want_title {
-            self.win_title = want_title.to_string();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(want_title.to_string()));
+            self.win_title = want_title.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(want_title));
         }
         // 设置自动落盘：偏好一变就写 ui.toml（主题 / 减少动效 / 工作区 / 折叠 / 底栏 / 动画视图开关 / 时间轴缩放平移）
         // 第八轮 C：缩放 / 平移拖拽时每帧都在变 → 防抖 0.5s，停了再写，退出前兜底冲一次
