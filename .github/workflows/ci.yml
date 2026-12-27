@@ -147,7 +147,7 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           persist-credentials: false
-      - name: Check Rust toolchain >= 1.89
+      - name: Check Rust toolchain >= 1.101
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -158,8 +158,8 @@ jobs:
           }
           $major = [int]$Matches[1]
           $minor = [int]$Matches[2]
-          if ($major -lt 1 -or ($major -eq 1 -and $minor -lt 89)) {
-            Write-Host ("::error::Rust 1.89+ is required, found: {0}" -f $version)
+          if ($major -lt 1 -or ($major -eq 1 -and $minor -lt 101)) {
+            Write-Host ("::error::Rust 1.101+ is required, found: {0}" -f $version)
             exit 1
           }
           Write-Host ("toolchain: {0}" -f $version)
