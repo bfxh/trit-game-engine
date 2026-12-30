@@ -1,12 +1,26 @@
-# TRIT 游戏引擎
+# TRIT 游戏编辑器与试玩工作区
 
-TRIT 游戏引擎与编辑器工作区（仓库：[`bfxh/trit-game-engine`](https://github.com/bfxh/trit-game-engine)）。
+在这里编辑场景、制作特效和剪辑动画，再打开游戏窗口检查运行时效果。
 
-- **编辑器本体**：`editor-ui/`（独立 Cargo 工作区，Rust + egui / eframe），当前主产品。
-- **可玩游戏窗口**：`trit-window/`，保留 Crystal Run 垂直切片、权威多人联机与资产作者工具。
-- **资产烘焙**：`trit-cook-lssmj/`，产出运行时 cooked 资产。
-- **桌面可执行文件**：`C:\Users\lbx13\Desktop\引擎编辑器.exe`（v0.95.0；可用 `更新桌面编辑器.cmd` 一键重建并更新）。
-- **当前版本**：`v0.95.0`（见 [`VERSION`](VERSION) 与 [`CHANGELOG.md`](CHANGELOG.md)）。
+[![同一场景下的晴天、雨天与暴风雪预设](docs/media/weather-preview.gif)](docs/media/weather.mp4)
+
+[天气对比静态图](docs/media/weather.png)
+
+[天气预设对比 · 12 秒 MP4](docs/media/weather.mp4) · [晴天原图](editor-ui/shots/s97-01-weather-clear.png) · [雨天原图](editor-ui/shots/s98-01-rain-preset.png) · [暴风雪原图](editor-ui/shots/s97-02-weather-blizzard.png)
+
+对比同一场景的天空、地面反光和远处轮廓。视频由 v0.94.0 和 v0.95.0 的视口截图剪辑而成，不是实时录屏。
+
+第一次从源码启动，先选你要用的程序：
+
+| 想做什么 | 入口 | 说明 |
+| --- | --- | --- |
+| 搭场景、调特效、做动画 | [编辑器](editor-ui/) | 独立的 Cargo 工作区。从仓库根目录进入 `editor-ui`，运行 `cargo run -p editor-app`。 |
+| 试玩 Crystal Run、检查联机行为 | [游戏窗口](trit-window/) | 运行游戏内容，和编辑器窗口分开启动。 |
+| 把源素材转换成运行时可读的资产 | [资产烘焙工具](trit-cook-lssmj/) | 在导入阶段处理素材，游戏运行时读取转换结果。 |
+
+[启动步骤](#运行) · [版本号](VERSION) · [更新记录](CHANGELOG.md) · [模拟引擎](https://github.com/bfxh/trit-engine)
+
+这里介绍的是仓库中 v0.95.0 的 Rust + egui/eframe 桌面实现。要研究世界坐标、物理和时间步进，请看模拟引擎；要编辑内容或试玩，留在本仓即可。
 
 ## 目录结构
 
@@ -45,7 +59,7 @@ cd editor-ui
 cargo run -p editor-app
 ```
 
-或直接双击桌面 `引擎编辑器.exe`。窗口默认 1440×900，最小 1100×680。
+如果已经用 `更新桌面编辑器.cmd` 在本机生成了 `引擎编辑器.exe`，也可以双击启动。窗口默认 1440×900，最小 1100×680。
 
 ### UI 展览馆
 
